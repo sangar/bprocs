@@ -219,6 +219,13 @@ static void *write_frames(void *argument)
     return nullptr;
 }
 
+// outbox_limit leaves room for a subscribe, which queues a frame of each
+// proc's whole log at once, on top of how far a client may fall behind.
+static size_t outbox_limit(Server *server)
+{
+    return arena_size_add(OUTBOX_LIMIT, arena_size_mul(supervisor_count(server->supervisor), PROTOCOL_FRAME_LIMIT));
+}
+
 static void accept_client(Server *server, int fd)
 {
     Arena *arena = arena_create(0);
@@ -227,7 +234,7 @@ static void accept_client(Server *server, int fd)
         .arena = arena,
         .server = server,
         .fd = fd,
-        .outbox = outbox_create(OUTBOX_LIMIT),
+        .outbox = outbox_create(outbox_limit(server)),
         .streaming = arena_push(arena, arena_size_mul(supervisor_count(server->supervisor) + 1, sizeof(bool))),
     };
     atomic_init(&connection->writer_done, false);

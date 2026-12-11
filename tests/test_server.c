@@ -22,6 +22,12 @@ static const char CONFIG[] = "procs:\n"
                              "    run: read line; echo \"got $line\"; sleep 30\n"
                              "    autostart: false\n";
 
+// LOUD_CONFIG's proc logs 6 MB, more than a client may fall behind by.
+static const char LOUD_CONFIG[] = "procs:\n"
+                                  "  loud:\n"
+                                  "    run: head -c 6000000 /dev/zero | tr '\\0' x | fold -w 1000; echo done; sleep 30\n"
+                                  "    ready: { log: done }\n";
+
 // Serving runs a server on a thread of its own until it has gone down.
 typedef struct Serving {
     Server *server;
@@ -136,25 +142,39 @@ static void a_subscriber_hears_output_and_states(Test *test, String socket)
     client_close(client);
 }
 
+// serving_start runs a server of config_text in a temp dir of its own.
+static bool serving_start(Test *test, const char *config_text, Serving *serving, String *dir, Config *config,
+                          RuntimePaths *paths)
+{
+    Arena *a = test->arena;
+    Err err = { 0 };
+    test_check(test, dir_create_temp(a, S("bprocs-test-"), dir, &err) == ERR_OK, "a temp dir");
+    test_check(test, config_parse(a, S(config_text), path_join(a, *dir, S("bprocs.yml")), 0, config, &err) == ERR_OK,
+               err.msg);
+    *paths = (RuntimePaths) {
+        .socket = path_join(a, *dir, S("bprocs.sock")),
+        .lock = path_join(a, *dir, S("bprocs.lock")),
+    };
+    *serving = (Serving) { 0 };
+    if (server_create(config, paths, &serving->server, &err) != ERR_OK) {
+        test_check(test, false, err.msg);
+        return false;
+    }
+    return true;
+}
+
 static void server_serves_clients_until_down(Test *test)
 {
     Arena *a = test->arena;
     Err err = { 0 };
     String dir;
-    test_check(test, dir_create_temp(a, S("bprocs-test-"), &dir, &err) == ERR_OK, "a temp dir");
     Config config;
-    test_check(test, config_parse(a, S(CONFIG), path_join(a, dir, S("bprocs.yml")), 0, &config, &err) == ERR_OK,
-               err.msg);
-    RuntimePaths paths = {
-        .socket = path_join(a, dir, S("bprocs.sock")),
-        .lock = path_join(a, dir, S("bprocs.lock")),
-    };
-    String socket = paths.socket;
-    Serving serving = { 0 };
-    if (server_create(&config, &paths, &serving.server, &err) != ERR_OK) {
-        test_check(test, false, err.msg);
+    RuntimePaths paths;
+    Serving serving;
+    if (!serving_start(test, CONFIG, &serving, &dir, &config, &paths)) {
         return;
     }
+    String socket = paths.socket;
     Server *second;
     test_check(test, server_create(&config, &paths, &second, &err) == ERR_IO, "a second server is refused");
     test_check(test, file_exists(socket), "and leaves the first one's socket alone");
@@ -178,7 +198,57 @@ static void server_serves_clients_until_down(Test *test)
     test_check(test, dir_remove_all(dir, &err) == ERR_OK, "clean up");
 }
 
+// A subscribe sends every proc's whole log at once, which can be more than a
+// client may fall behind by, yet the client is not behind.
+static void a_subscriber_gets_logs_bigger_than_the_outbox_limit(Test *test)
+{
+    Arena *a = test->arena;
+    Err err = { 0 };
+    String dir;
+    Config config;
+    RuntimePaths paths;
+    Serving serving;
+    if (!serving_start(test, LOUD_CONFIG, &serving, &dir, &config, &paths)) {
+        return;
+    }
+    test_check(test, thread_start(&serving.thread, serve, &serving, &err) == ERR_OK, "serve");
+    Client *client;
+    if (client_connect_socket(paths.socket, &client, &err) == ERR_OK) {
+        Node *reply;
+        test_check(test, client_request(client, a, message(a, "up"), S(""), &reply, nullptr, &err) == ERR_OK, err.msg);
+        Node *wait = named(a, "wait", "loud");
+        message_int(a, wait, "timeout_ms", 5000);
+        test_check(test, client_request(client, a, wait, S(""), &reply, nullptr, &err) == ERR_OK, err.msg);
+        Client *subscriber;
+        if (client_connect_socket(paths.socket, &subscriber, &err) == ERR_OK) {
+            test_check(test, client_listen(subscriber, ignore, nullptr, &err) == ERR_OK, "listen");
+            test_check(test, client_send(subscriber, message(a, "subscribe"), S(""), &err) == ERR_OK, "subscribe");
+            ClientMessage got;
+            if (next_of_type(subscriber, "snapshot", &got)) {
+                test_check(test, got.body.len > 4 << 20, "the snapshot holds the whole log");
+                client_message_release(&got);
+            } else {
+                test_check(test, false, "a snapshot");
+            }
+            test_check(test, next_of_type(subscriber, "reply", &got), "the subscribe is answered");
+            client_message_release(&got);
+            client_close(subscriber);
+        } else {
+            test_check(test, false, err.msg);
+        }
+        test_check(test, client_request(client, a, message(a, "down"), S(""), &reply, nullptr, &err) == ERR_OK, "down");
+        client_close(client);
+    } else {
+        test_check(test, false, err.msg);
+        server_request_down(serving.server);
+    }
+    thread_join(&serving.thread);
+    server_destroy(serving.server);
+    test_check(test, dir_remove_all(dir, &err) == ERR_OK, "clean up");
+}
+
 const TestCase SERVER_TESTS[] = {
     { "server_serves_clients_until_down", server_serves_clients_until_down },
+    { "a_subscriber_gets_logs_bigger_than_the_outbox_limit", a_subscriber_gets_logs_bigger_than_the_outbox_limit },
     { nullptr, nullptr },
 };
