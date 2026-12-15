@@ -573,10 +573,23 @@ static void paint_list_header(Canvas *canvas, const void *state)
     }
 }
 
+// animates reports whether the row of view changes with time: its mark
+// pulses or spins, a restart counts down, or a new state still flashes.
+static bool animates(const App *app, const ProcView *view)
+{
+    ProcStatus status = view->status;
+    return status.state == PROC_RUNNING || status.state == PROC_STARTING || status.state == PROC_STOPPING ||
+           status.restart_at_ns != 0 || elapsed_ms(app, view->state_changed_ns) < FLASH_MS;
+}
+
 static void paint_list_row(Canvas *canvas, size_t row, bool selected, const void *state)
 {
     App *app = ((const Hooks *)state)->app;
     app->canvas = canvas_screen(canvas);
+    const Row *shown = &app->rows[row];
+    if (animates(app, shown->header ? &app->group_views[shown->group] : &app->views[shown->proc])) {
+        canvas_animate(canvas);
+    }
     Rect inner = { 0, 0, canvas_size(canvas).width, 1 };
     if (inner.width < NAME_MIN) {
         return;
@@ -1071,6 +1084,7 @@ static void paint_going_down(Canvas *canvas, const void *state)
         left += proc_state_active(app->views[i].status.state);
     }
     String text = str_format(app->frame, "stopping %zu of %zu processes", left, app->down_total);
+    canvas_animate(canvas); // the spinner
     screen_glyph(screen, 1, 0, spinner_glyph(app->now_ns), theme->ui.warning, 0);
     screen_text(screen, 3, 0, width - 4, text, theme->ui.text, 0);
     float done = app->down_total > 0 ? 1.0f - (float)left / (float)app->down_total : 1.0f;
@@ -1172,18 +1186,14 @@ static bool box_shown(const App *app, UiBox kind)
     return true;
 }
 
-static TuiSize measure_box(const void *state)
-{
-    const BoxState *box = state;
-    Rect rect = box_rect(box->app, box->kind);
-    return (TuiSize) { rect.width, rect.height };
-}
-
 static void paint_box(Canvas *canvas, const void *state)
 {
     const BoxState *box = state;
     App *app = box->app;
     app->canvas = canvas_screen(canvas);
+    if (box->kind == UI_INTRO && elapsed_ms(app, app->started_ns) < INTRO_MS) {
+        canvas_animate(canvas);
+    }
     TuiSize size = canvas_size(canvas);
     DRAW[box->kind](app, (Rect) { 0, 0, size.width, size.height });
 }
@@ -1216,33 +1226,26 @@ void ui_build(App *app, UiEvents events)
         *box = (BoxState) { app, kind };
         bool intro = kind == UI_INTRO;
         app->boxes[kind] = element_create(app->ui, (ElementSpec) {
-                                                       .position = TUI_ABSOLUTE,
-                                                       .width = tui_fit(),
-                                                       .height = tui_fit(),
                                                        .z = intro ? 2 : 0,
                                                        .pass_through = intro,
-                                                       .ops = { .measure = measure_box,
-                                                                .paint = DRAW[kind] != nullptr ? paint_box : nullptr },
+                                                       .ops = { .paint = DRAW[kind] != nullptr ? paint_box : nullptr },
                                                        .state = box,
                                                    });
         add(root, app->boxes[kind]);
     }
     Hooks *hooks = arena_push(app->arena, sizeof *hooks);
     *hooks = (Hooks) { app, events };
-    // The widgets are absolute, so that the boxes keep their own size
-    // whatever the widgets would like to be.
-    app->procs = tui_list_create(app->ui,
-                                 (ElementSpec) { .position = TUI_ABSOLUTE, .border = BORDER_ROUNDED, .title = S("procs") },
+    app->procs = tui_list_create(app->ui, (ElementSpec) { .border = BORDER_ROUNDED, .title = S("procs") },
                                  (TuiListSpec) { .paint_row = paint_list_row,
                                                  .paint_header = paint_list_header,
                                                  .changed = list_selected,
                                                  .activate = list_clicked_again,
                                                  .state = hooks });
     add(app->boxes[UI_PROCS], app->procs);
-    app->log = tui_log_create(app->ui, (ElementSpec) { .position = TUI_ABSOLUTE, .border = BORDER_ROUNDED });
+    app->log = tui_log_create(app->ui, (ElementSpec) { .border = BORDER_ROUNDED });
     add(app->boxes[UI_LOG], app->log);
 
-    Element footer = element_create(app->ui, (ElementSpec) { .flow = FLOW_ROW, .position = TUI_ABSOLUTE });
+    Element footer = element_create(app->ui, (ElementSpec) { .flow = FLOW_ROW });
     add(app->boxes[UI_FOOTER], footer);
     add(footer, element_create(app->ui, (ElementSpec) { .width = tui_fit(),
                                                         .ops = { .measure = measure_lead, .paint = paint_lead },
@@ -1289,10 +1292,8 @@ void ui_frame(App *app)
     const Theme *theme = current_theme(app);
     tui_set_theme(app->ui, &theme->ui);
     for (UiBox kind = 0; kind < UI_BOX_COUNT; kind++) {
-        Rect rect = box_rect(app, kind);
-        element_set_offset(app->boxes[kind], rect.x, rect.y);
+        element_set_frame(app->boxes[kind], box_rect(app, kind));
         element_set_hidden(app->boxes[kind], !box_shown(app, kind));
-        element_invalidate(app->boxes[kind], WORK_LAYOUT);
     }
     if (app->view_count == 0) {
         update_footer(app);
@@ -1311,20 +1312,4 @@ void ui_frame(App *app)
         update_log(app);
         tui_frame(app->ui, app->frame, app->screen);
     }
-}
-
-bool ui_animating(App *app)
-{
-    if (app->going_down || app->typing_search || app->attached || elapsed_ms(app, app->started_ns) < INTRO_MS ||
-        tui_animating(app->ui)) {
-        return true;
-    }
-    for (size_t i = 0; i < app->view_count; i++) {
-        ProcStatus status = app->views[i].status;
-        if (status.state == PROC_RUNNING || status.state == PROC_STARTING || status.state == PROC_STOPPING ||
-            status.restart_at_ns != 0 || elapsed_ms(app, app->views[i].state_changed_ns) < FLASH_MS) {
-            return true;
-        }
-    }
-    return false;
 }

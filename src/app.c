@@ -3,7 +3,6 @@
 #include <string.h>
 
 #include "mc/text/path.h"
-#include "mc/term/ansi.h"
 #include "protocol.h"
 #include "tui/element.h"
 #include "tui/field.h"
@@ -13,42 +12,27 @@
 #include "ui.h"
 
 enum {
-    FRAME_MIN_MS = 16,
-    ANIMATION_FRAME_MS = 50,
+    MAX_FPS = 60,     // after a key, a click or news from the daemon
+    ANIMATE_FPS = 20, // while only something that changes with time asks for frames
     SAMPLE_MS = 1000,
     LOG_PADDING = 2, // a blank column each side inside the log border
-    OUTPUT_CAPACITY = 1 << 16,
     LOG_BYTES = 8 << 20,
 };
-
-static const char ENTER_SCREEN[] = ANSI_ALT_SCREEN_ON ANSI_CURSOR_HIDE ANSI_AUTOWRAP_OFF ANSI_MOUSE_ON ANSI_PASTE_ON;
-static const char LEAVE_SCREEN[] = ANSI_PASTE_OFF ANSI_MOUSE_OFF ANSI_RESET_STYLE ANSI_AUTOWRAP_ON ANSI_CURSOR_SHOW ANSI_ALT_SCREEN_OFF;
 
 static int64_t ms(int64_t milliseconds)
 {
     return milliseconds * NS_PER_MILLISECOND;
 }
 
-// wake is called from other threads; the terminal only exists until closing.
+// wake is called from the client's reader; the session only lives while the TUI runs.
 static void wake(void *context)
 {
     App *app = context;
     mutex_lock(&app->wake_lock);
-    if (!app->closing && app->terminal != nullptr) {
-        terminal_wake(app->terminal);
+    if (app->session != nullptr) {
+        tui_session_wake(app->session);
     }
     mutex_unlock(&app->wake_lock);
-}
-
-// on_stop_signal turns SIGINT and SIGTERM from outside into leaving the TUI.
-static void on_stop_signal(void *context, Signal signal)
-{
-    App *app = context;
-    if (signal != SIGNAL_STOP) {
-        return;
-    }
-    atomic_store(&app->stop_signal, true);
-    wake(app);
 }
 
 static void destroy_views(App *app)
@@ -206,13 +190,11 @@ App *app_create_detached(const ClientInfo *info, size_t theme_index, String them
     app->color_depth = color_depth;
     app->daemons_arena = arena_create(0);
     mutex_init(&app->wake_lock);
-    atomic_init(&app->stop_signal, false);
     app->all = (ProcView) {
         .spec = { .name = S("all") },
         .log = logbuf_create(info->scrollback, LOG_BYTES),
     };
     build_views(app, info);
-    app->screen = screen_create(color_depth);
     app->ui = tui_create(arena, color_depth);
     ui_build(app, (UiEvents) {
                       .dialog = take_dialog_event,
@@ -229,20 +211,11 @@ void app_destroy(App *app)
     }
     destroy_views(app);
     logbuf_destroy(app->all.log);
-    screen_destroy(app->screen);
     mutex_destroy(&app->wake_lock);
     arena_destroy(app->daemons_arena);
     arena_destroy(app->views_arena);
     arena_destroy(app->frame);
     arena_destroy(app->arena);
-}
-
-static void write_out(App *app, String text)
-{
-    if (terminal_write(app->terminal, text, nullptr) != ERR_OK) {
-        // The terminal has gone: the daemon keeps the processes.
-        app->done = true;
-    }
 }
 
 [[gnu::format(printf, 2, 3)]] static void toast(App *app, const char *format, ...)
@@ -385,6 +358,12 @@ static void send_input(App *app, String bytes)
     send_request(app, request, selected_name(app), bytes);
 }
 
+// lay_out arranges the boxes on the screen for the rows the list shows.
+static void lay_out(App *app)
+{
+    app->layout = layout_compute(app->size.width, app->size.height, app->row_count, app->shown_boxes);
+}
+
 static void send_size(App *app)
 {
     Rect log = rect_inner(app->layout.log);
@@ -427,7 +406,7 @@ static void reconnect(App *app, const char *done)
     }
     app->client = client;
     build_views(app, client_info(client));
-    app->layout = layout_compute(screen_width(app->screen), screen_height(app->screen), app->row_count, app->shown_boxes);
+    lay_out(app);
     if (subscribe(app, &err) != ERR_OK) {
         toast(app, "%s", err.msg);
         return;
@@ -558,22 +537,7 @@ static void take_messages(App *app)
     while (app->client != nullptr && client_next(app->client, &message)) {
         app_take_message(app, &message);
         client_message_release(&message);
-        app->dirty = true;
     }
-}
-
-void app_set_size(App *app, int columns, int rows)
-{
-    screen_resize(app->screen, columns, rows);
-    app->layout = layout_compute(columns, rows, app->row_count, app->shown_boxes);
-    send_size(app);
-    app->dirty = true;
-}
-
-static void resize(App *app)
-{
-    TerminalSize size = terminal_size(app->terminal);
-    app_set_size(app, size.columns, size.rows);
 }
 
 // ---- actions ----
@@ -616,7 +580,7 @@ static void expand_group(App *app, bool expanded)
     String name = app->groups[group].name;
     build_rows(app);
     select_named(app, name);
-    app->layout = layout_compute(screen_width(app->screen), screen_height(app->screen), app->row_count, app->shown_boxes);
+    lay_out(app);
     send_size(app);
 }
 
@@ -967,7 +931,7 @@ static void switch_project(App *app)
     app->daemon_gone = false;
     detach(app);
     build_views(app, client_info(client));
-    app->layout = layout_compute(screen_width(app->screen), screen_height(app->screen), app->row_count, app->shown_boxes);
+    lay_out(app);
     if (subscribe(app, &err) != ERR_OK) {
         toast(app, "%s", err.msg);
         return;
@@ -996,7 +960,7 @@ static bool take_switcher_key(App *app, Event event)
 static void toggle_box(App *app, LayoutBox box, const char *name)
 {
     app->shown_boxes ^= box;
-    app->layout = layout_compute(screen_width(app->screen), screen_height(app->screen), app->row_count, app->shown_boxes);
+    lay_out(app);
     send_size(app);
     Err err = { 0 };
     if (user_config_save_boxes(app->frame, app->user_config_path, app->shown_boxes, &err) != ERR_OK) {
@@ -1139,7 +1103,9 @@ static void handle_control(App *app, uint32_t c)
         scroll_log(app, log_page(app) / 2);
         return;
     case 'l':
-        screen_invalidate(app->screen);
+        if (app->screen != nullptr) {
+            screen_invalidate(app->screen);
+        }
         return;
     default:
         return;
@@ -1255,34 +1221,29 @@ static bool keeps_key(const Event *event)
 
 // take_input routes one event: keys to the attached process, the search
 // being typed or the keys bprocs keeps, the rest through the tree, and what
-// the tree leaves without a dialog to bprocs.
-static void take_input(App *app, const Event *event)
+// the tree leaves without a dialog to bprocs. It leaves the session only a
+// Ctrl-Z nothing took, which suspends.
+static bool take_input(App *app, const Event *event)
 {
     bool modal = element_is_live(tui_presented(app->ui));
     bool key = event->key != KEY_MOUSE;
     if (!modal && key && app->typing_search) {
         take_search_key(app, *event);
-        return;
+        return true;
     }
     if (!modal && key && (app->attached || keeps_key(event))) {
         app->attached ? take_attached_key(app, *event) : handle_event(app, *event);
-        return;
+        return true;
     }
-    if (!tui_dispatch(app->ui, app->frame, event) && !modal && key) {
+    bool suspends = event->key == KEY_CHAR && event->ctrl && event->codepoint == 'z';
+    bool taken = tui_dispatch(app->ui, app->frame, event);
+    if (!taken && !modal && key && !suspends) {
         handle_event(app, *event);
     }
     if (app->typing_search) {
         focus(app->search); // a click while the search is typed leaves it the keys
     }
-}
-
-static void read_input(App *app)
-{
-    Event event;
-    while (input_read(&app->reader, app->terminal, &event)) {
-        take_input(app, &event);
-    }
-    app->dirty = true;
+    return taken || !suspends;
 }
 
 void app_feed(App *app, String bytes)
@@ -1294,7 +1255,6 @@ void app_feed(App *app, String bytes)
         take_input(app, &event);
         bytes = str_slice(bytes, used, bytes.len);
     }
-    app->dirty = true;
 }
 
 // ---- the loop ----
@@ -1320,7 +1280,6 @@ static void tick(App *app)
         }
         view->seen_state = view->status.state;
         view->state_changed_ns = app->now_ns;
-        app->dirty = true;
         String name = view->spec.name;
         if (view->status.state == PROC_CRASHED && !app->going_down) {
             toast(app, "✖ %.*s crashed", (int)name.len, name.data);
@@ -1342,105 +1301,109 @@ static void tick(App *app)
     }
 }
 
-void app_frame(App *app)
+// draw lays the boxes out for screen when its size has changed, telling the
+// procs their terminal's new size, draws a frame on it, and lets go of what
+// the frame used.
+static void draw(App *app, Screen *screen)
 {
-    tick(app);
-    ui_frame(app);
-}
-
-static void draw(App *app)
-{
-    ui_frame(app);
-    StringBuilder out = str_builder_create(app->frame, OUTPUT_CAPACITY);
-    str_builder_append(&out, S(ANSI_SYNC_BEGIN));
-    screen_render(app->screen, &out);
-    str_builder_append(&out, S(ANSI_SYNC_END));
-    write_out(app, (String) { out.data, out.len });
-    app->last_frame_ns = app->now_ns;
-    app->dirty = false;
-}
-
-static int wait_ms(App *app)
-{
-    int64_t due = app->next_sample_ns;
-    if (app->dirty) {
-        due = app->last_frame_ns + ms(FRAME_MIN_MS) < due ? app->last_frame_ns + ms(FRAME_MIN_MS) : due;
-    } else if (ui_animating(app)) {
-        due = app->last_frame_ns + ms(ANIMATION_FRAME_MS) < due ? app->last_frame_ns + ms(ANIMATION_FRAME_MS) : due;
+    app->screen = screen;
+    TuiSize size = { screen_width(screen), screen_height(screen) };
+    if (size.width != app->size.width || size.height != app->size.height) {
+        app->size = size;
+        lay_out(app);
+        send_size(app);
     }
-    int64_t wait = (due - app->now_ns) / NS_PER_MILLISECOND;
-    return wait < 0 ? 0 : wait > SAMPLE_MS ? SAMPLE_MS : (int)wait;
-}
-
-static bool frame_due(App *app)
-{
-    int64_t since = app->now_ns - app->last_frame_ns;
-    return since >= ms(FRAME_MIN_MS) && (app->dirty || (since >= ms(ANIMATION_FRAME_MS) && ui_animating(app)));
-}
-
-static void step(App *app)
-{
-    set_now(app);
-    TerminalReady ready = terminal_wait(app->terminal, wait_ms(app));
+    ui_frame(app);
     arena_reset(app->frame);
-    set_now(app);
-    if (ready.resized) {
-        resize(app);
-    }
-    if (ready.input) {
-        read_input(app);
-    }
-    if (ready.woken) {
-        app->dirty = true;
-    }
-    if (atomic_exchange(&app->stop_signal, false)) {
-        app->done = true;
-    }
-    take_messages(app);
-    if (app->now_ns >= app->next_sample_ns) {
-        system_stats_sample(&app->system, app->frame, app->now_ns);
-        notice_config_change(app);
-        follow_theme_file(app);
-        app->dirty = true;
-        app->next_sample_ns += ms(SAMPLE_MS);
-        if (app->next_sample_ns <= app->now_ns) {
-            app->next_sample_ns = app->now_ns + ms(SAMPLE_MS);
-        }
-    }
+}
+
+void app_frame(App *app, Screen *screen)
+{
     tick(app);
-    if (frame_due(app)) {
-        draw(app);
+    draw(app, screen);
+}
+
+// sample reads the machine's stats, and notices an edited config or theme
+// file, once every SAMPLE_MS.
+static void sample(App *app)
+{
+    if (app->now_ns < app->next_sample_ns) {
+        return;
     }
+    system_stats_sample(&app->system, app->frame, app->now_ns);
+    notice_config_change(app);
+    follow_theme_file(app);
+    app->next_sample_ns += ms(SAMPLE_MS);
+    if (app->next_sample_ns <= app->now_ns) {
+        app->next_sample_ns = app->now_ns + ms(SAMPLE_MS);
+    }
+}
+
+// The session calls take_event for each event, take_turn after the events
+// and every SAMPLE_MS, and draw_frame for a frame, an animation's too.
+
+static bool take_event(TuiSession *session, const Event *event, void *context)
+{
+    App *app = context;
+    bool taken = take_input(app, event);
+    if (app->done) {
+        tui_session_quit(session);
+    }
+    return taken;
+}
+
+[[nodiscard]] static Error take_turn(TuiSession *session, void *context, Err *err)
+{
+    App *app = context;
+    set_now(app);
+    take_messages(app);
+    sample(app);
+    tick(app);
+    if (app->done) {
+        tui_session_quit(session);
+    }
+    return ERR_OK;
+}
+
+static void draw_frame(Screen *screen, void *context)
+{
+    App *app = context;
+    set_now(app);
+    draw(app, screen);
+}
+
+// set_session lets the client's reader wake session, or with nullptr no longer.
+static void set_session(App *app, TuiSession *session)
+{
+    mutex_lock(&app->wake_lock);
+    app->session = session;
+    mutex_unlock(&app->wake_lock);
 }
 
 Error app_run(App *app, Err *err)
 {
-    Error opened = terminal_open(&app->terminal, err);
-    if (opened != ERR_OK) {
-        return opened;
+    TuiSession *session;
+    Error result = tui_session_open(app->arena, (TuiSessionModes) { .mouse = true, .paste = true }, &session, err);
+    if (result != ERR_OK) {
+        return result;
     }
-    SignalWatch *watch;
-    Error watching = signal_watch_start(on_stop_signal, app, &watch, err);
-    if (watching != ERR_OK) {
-        terminal_close(app->terminal);
-        return watching;
-    }
-    write_out(app, S(ENTER_SCREEN));
+    set_session(app, session);
     set_now(app);
     app->started_ns = app->now_ns;
     app->next_sample_ns = app->now_ns;
-    Error listening = subscribe(app, err);
-    if (listening == ERR_OK) {
-        resize(app);
-        while (!app->done) {
-            step(app);
-        }
+    result = subscribe(app, err);
+    if (result == ERR_OK) {
+        TuiSessionLoop loop = { .event = take_event,
+                                .tick = take_turn,
+                                .draw = draw_frame,
+                                .context = app,
+                                .tick_ms = SAMPLE_MS,
+                                .max_fps = MAX_FPS,
+                                .animate_fps = ANIMATE_FPS };
+        result = tui_session_run(session, app->ui, loop, err);
     }
-    write_out(app, S(LEAVE_SCREEN));
-    signal_watch_stop(watch);
-    mutex_lock(&app->wake_lock);
-    app->closing = true;
-    mutex_unlock(&app->wake_lock);
-    terminal_close(app->terminal);
-    return listening;
+    set_session(app, nullptr);
+    app->screen = nullptr; // the session's, gone with the run
+    tui_session_close(session);
+    return result;
 }

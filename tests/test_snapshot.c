@@ -177,14 +177,16 @@ static String text_of(Arena *arena, Screen *screen)
 static String draw(Arena *arena, const Snapshot *snapshot)
 {
     App *app = demo_app(arena);
-    app_set_size(app, snapshot->columns, snapshot->rows);
-    app_frame(app);
+    Screen *screen = screen_create(COLOR_DEPTH_TRUE);
+    screen_resize(screen, snapshot->columns, snapshot->rows);
+    app_frame(app, screen);
     for (size_t i = 0; i < countof(snapshot->events) && snapshot->events[i] != nullptr; i++) {
         app_feed(app, S(snapshot->events[i]));
-        app_frame(app);
+        app_frame(app, screen);
     }
-    String text = text_of(arena, app->screen);
+    String text = text_of(arena, screen);
     app_destroy(app);
+    screen_destroy(screen);
     return text;
 }
 

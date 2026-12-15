@@ -1,18 +1,15 @@
 #pragma once
 
-#include <stdatomic.h>
-
 #include "client.h"
 #include "group.h"
-#include "mc/term/input.h"
 #include "layout.h"
 #include "mc/term/logbuf.h"
 #include "mc/platform/platform.h"
-#include "mc/platform/terminal.h"
 #include "proc.h"
 #include "tui/screen.h"
 #include "tui/hints.h"
 #include "tui/log.h"
+#include "tui/session.h"
 #include "tui/tui.h"
 #include "stats.h"
 #include "theme.h"
@@ -79,9 +76,8 @@ typedef struct App {
     Theme file_theme;
     TuiThemeFile theme_file; // no path without one
 
-    Terminal *terminal;
-    InputReader reader;
-    Screen *screen;
+    Screen *screen; // the one drawn on last: the session's, or a test's
+    TuiSize size;   // the screen's, which the layout fills
     Tui *ui;
     Element boxes[UI_BOX_COUNT];
     Element procs; // the list of rows
@@ -114,8 +110,6 @@ typedef struct App {
     int64_t wall_ns; // the time of day the footer shows
     int64_t started_ns;
     int64_t next_sample_ns;
-    int64_t last_frame_ns;
-    bool dirty;
     bool going_down; // asked the daemon to stop everything; quits when it has
     size_t down_total;
     bool daemon_gone;
@@ -135,11 +129,10 @@ typedef struct App {
     int64_t config_mtime_ns; // when a config file was last changed, to notice an edit
     bool reloading; // the daemon reloads its config; reconnect when it lets go
 
-    // The signal thread and the client's reader wake the UI thread through
-    // the terminal, which only lives while not closing.
+    // The client's reader wakes the UI thread through the session, which
+    // only lives while the TUI runs.
     Mutex wake_lock;
-    bool closing;
-    atomic_bool stop_signal;
+    TuiSession *session;
 } App;
 
 // app_create takes over client, which app_destroy closes.
@@ -148,22 +141,21 @@ typedef struct App {
 App *app_create(Client *client, size_t theme_index, String theme_path, ColorDepth color_depth,
                 const UserConfig *user_config);
 void app_destroy(App *app);
-// app_run takes over the terminal until the user quits or the daemon has
-// brought everything down at the user's request.
+// app_run runs the TUI on the terminal until the user quits, a signal ends
+// it, or the daemon has brought everything down at the user's request.
 [[nodiscard]] Error app_run(App *app, Err *err);
 
 // Without a daemon or a terminal, as the snapshot tests run it:
 // app_create_detached makes an App of the procs info lists, with no client;
-// app_take_message, app_feed, app_set_time and app_set_size stand in for the
-// daemon, the keys and clicks the terminal sends as bytes, the clocks and the
-// terminal's size; and app_frame draws a frame on app->screen, as app_run does.
+// app_take_message, app_feed and app_set_time stand in for the daemon, the
+// keys and clicks the terminal sends as bytes, and the clocks; and app_frame
+// draws a frame on screen, laid out for its size, as app_run does.
 App *app_create_detached(const ClientInfo *info, size_t theme_index, String theme_path, ColorDepth color_depth,
                          const UserConfig *user_config);
 void app_take_message(App *app, const ClientMessage *message);
 void app_feed(App *app, String bytes);
 void app_set_time(App *app, int64_t now_ns, int64_t wall_ns);
-void app_set_size(App *app, int columns, int rows);
-void app_frame(App *app);
+void app_frame(App *app, Screen *screen);
 
 // app_theme is the theme the TUI draws in.
 const Theme *app_theme(const App *app);
