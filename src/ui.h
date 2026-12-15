@@ -11,8 +11,8 @@ typedef struct UiEvents {
     void (*clicked_again)(Element list, size_t row, void *app);
 } UiEvents;
 
-// ui_build makes the tree: a box for each UiBox, the list of rows and the
-// log view in theirs, the toast, and the dialogs.
+// ui_build makes the tree: the boxes the layout places, the list of rows and
+// the log view among them, the intro over them, the toast, and the dialogs.
 void ui_build(App *app, UiEvents events);
 
 // ui_log is the log view, showing the lines of app_log_view.

@@ -29,19 +29,6 @@ typedef struct ProcView {
 
 enum { SEARCH_BYTES = 119, LABEL_BYTES = 256 };
 
-// UiBox is a part of the screen ui.c draws, each an element of the tree.
-typedef enum UiBox {
-    UI_CPU,
-    UI_MEMORY,
-    UI_NETWORK,
-    UI_PROCS,
-    UI_DETAIL,
-    UI_LOG,
-    UI_FOOTER,
-    UI_INTRO, // the intro fading in, over everything
-    UI_BOX_COUNT,
-} UiBox;
-
 // Daemon is a daemon the project switcher offers.
 typedef struct Daemon {
     String config_path;
@@ -79,10 +66,15 @@ typedef struct App {
     Screen *screen; // the one drawn on last: the session's, or a test's
     TuiSize size;   // the screen's, which the layout fills
     Tui *ui;
-    Element boxes[UI_BOX_COUNT];
+    // The boxes the layout places.
+    Element cpu;
+    Element memory;
+    Element network;
     Element procs; // the list of rows
-    Element log;   // the log view
-    // The footer: hints, or what is typed into the attached process, and
+    Element detail;
+    Element log; // the log view
+    Element footer;
+    // In the footer: hints, or what is typed into the attached process, and
     // the gap after the search while it is typed.
     Element hints;
     TuiHint footer_hints[9]; // what the hints show
