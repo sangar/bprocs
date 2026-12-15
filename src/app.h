@@ -75,9 +75,9 @@ typedef struct App {
     size_t selected; // a row
     bool attached;   // keys go to the selected process
     size_t theme_index; // theme_count() for the theme file
+    Theme theme;        // the one drawn in
     Theme file_theme;
-    String theme_path; // empty without a theme file
-    int64_t theme_mtime_ns;
+    TuiThemeFile theme_file; // no path without one
 
     Terminal *terminal;
     InputReader reader;
@@ -96,7 +96,6 @@ typedef struct App {
     char procs_info[LABEL_BYTES];
     char log_title[LABEL_BYTES];
     char log_info[LABEL_BYTES];
-    Rgb ansi[16]; // the theme's, which the log view borrows
     Element toast;
     Element help;     // a dialog
     Element switcher; // a dialog of switcher_list, or of no_daemons when that is empty

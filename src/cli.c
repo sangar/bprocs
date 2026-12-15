@@ -230,7 +230,7 @@ static bool choose_theme(Arena *arena, String name, size_t *index, String *path)
     }
     fprintf(stderr, "bprocs: no theme called %.*s; there are", (int)name.len, name.data);
     for (size_t i = 0; i < theme_count(); i++) {
-        fprintf(stderr, "%s %s", i == 0 ? "" : ",", theme_at(i)->name);
+        fprintf(stderr, "%s %s", i == 0 ? "" : ",", theme_at(i).name);
     }
     fprintf(stderr, ", and theme files in %.*s\n", (int)path_dir(file).len, path_dir(file).data);
     return false;
