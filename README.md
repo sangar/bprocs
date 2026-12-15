@@ -286,7 +286,8 @@ Windows is not supported: it has no pseudo-terminals of the POSIX kind, and libm
 |---|---|
 | `./nob` | debug build with AddressSanitizer and UBSan: `out/debug/bprocs` |
 | `./nob release` | optimised build: `out/release/bprocs` |
-| `./nob test` | builds and runs the tests under the sanitizers |
+| `./nob test` | builds and runs the tests under the sanitizers; they include the screens the TUI draws for a demo, in `tests/snapshots/` |
+| `./nob bless` | runs the tests and writes those screens again from what the TUI draws now |
 | `./nob check` | runs the `modern-c` contract checker, then the tests |
 | `./nob cross` | release binaries for every platform: `out/<platform>/release/bprocs` |
 | `./nob install` | optimised build, installed as `$PREFIX/bin/bprocs`; `PREFIX` defaults to `~/.local`, and `DESTDIR` stages it for packaging |

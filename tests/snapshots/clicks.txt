@@ -1,0 +1,40 @@
+╭┤ cpu ├───────────────────┤ load 2.38 3.03 3.50 ├─╮╭┤ mem ├─────────────────┤ 80% ├─╮╭┤ net ├─────────────────────────╮
+│ total 30%                        C0  ■■■■■■  10% ││used                   15G / 18G││⢰▼ 4.9 KB/s⡆  ⢰   ⡆max 5.9 KB/s │
+│                                  C1  ■■■■■■  20% ││■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■││⣿  ⣼⡇ ⢠⣿  ⣼⡇ ⢠⣿  ⣼⡇ ⢠⣿  ⣼⡇ ⢠⣿  ⣼│
+│                                  C2  ■■■■■■  30% ││swap                 8.0G / 9.0G││⣿ ⣰⣿⡇⢀⣾⣿ ⣰⣿⡇⢀⣾⣿ ⣰⣿⡇⢀⣾⣿ ⣰⣿⡇⢀⣾⣿ ⣰⣿│
+│                                  C3  ■■■■■■  40% ││■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■││⣿⢠⣿⣿⡇⣼⣿⣿⢠⣿⣿⡇⣼⣿⣿⢠⣿⣿⡇⣼⣿⣿⢠⣿⣿⡇⣼⣿⣿⢠⣿⣿│
+│                                  C4  ■■■■■■  50% ││⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀││⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙│
+│ ⡄ ⢠  ⡄ ⢠  ⡄ ⢠  ⡄ ⢠  ⡄ ⢠  ⡄ ⢠  ⡄ ⢠C5  ■■■■■■  60% ││⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿││                                │
+│⣼⡇⣠⣿⢀⣼⡇⣠⣿⢀⣼⡇⣠⣿⢀⣼⡇⣠⣿⢀⣼⡇⣠⣿⢀⣼⡇⣠⣿⢀⣼⡇⣠⣿C6  ■■■■■■  70% ││⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿││                                │
+│⣿up 9d01h⣾⣿⣷⣿⣿⣾⣿⣷⣿⣿⣾⣿⣷⣿⣿⣾⣿⣷⣿⣿⣾⣿⣷⣿⣿C7  ■■■■■■  80% ││⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿││ ▲ 1.0 KB/s                     │
+╰──────────────────────────────────────────────────╯╰────────────────────────────────╯╰────────────────────────────────╯
+╭┤ procs ├────────────────────────┤ 4/7 up ├─╮╭┤ log · web ├────────────────────────────────────────────────┤ ● live ├─╮
+│   name         port     cpu   mem       up ││ Completed 200 OK in 32ms                                               │
+│ ● db           :5432     0%  2.0M    5m27s ││ Started GET "/page/18" for 127.0.0.1                                   │
+│ ✔ migrate                 ·     ·     done ││ Completed 200 OK in 39ms                                               │
+│▎● web          :3000     1%  3.0M    5m24s ││ Started GET "/page/19" for 127.0.0.1                                   │
+│ ✖ flaky                   ·     ·   exit 1 ││ Completed 200 OK in 46ms                                               │
+│ ○ console                 ·     ·     idle ││ Started GET "/page/20" for 127.0.0.1                                   │
+│ ⠋ ▾ shop                 0%  5.0M starting ││ Completed 200 OK in 53ms                                               │
+│   ● web        :3001     0%  4.0M    5m00s ││ Started GET "/page/21" for 127.0.0.1                                   │
+│   ⠋ worker               0%  1.0M starting ││ Completed 200 OK in 60ms                                               │
+╰────────────────────────────────────────────╯│ Started GET "/page/22" for 127.0.0.1                                   │
+╭┤ web ├─────────────────────────┤ running ├─╮│ Completed 200 OK in 67ms                                               │
+│ pid 1002  up 5m24s  procs 1  threads 2     ││ Started GET "/page/23" for 127.0.0.1                                   │
+│ cpu 1.2%    peak 1% │ mem 3.0M   peak 3.0M ││ Completed 200 OK in 74ms                                               │
+│                     │                      ││ Started GET "/page/24" for 127.0.0.1                                   │
+│                     │                     ⢀││ Completed 200 OK in 81ms                                               │
+│                     │                     ⢸││ Started GET "/page/25" for 127.0.0.1                                   │
+│                     │                     ⢸││ Completed 200 OK in 88ms                                               ┃
+│                     │                     ⢸││ Started GET "/page/26" for 127.0.0.1                                   ┃
+│                     │                     ⢸││ Completed 200 OK in 5ms                                                ┃
+│                     │                     ⢸││ Started GET "/page/27" for 127.0.0.1                                   ┃
+│                     │                     ⢸││ Completed 200 OK in 12ms                                               ┃
+│                     │                     ⢸││ Started GET "/page/28" for 127.0.0.1                                   ┃
+│                     │                     ⢸││ Completed 200 OK in 19ms                                               ┃
+│                     │                     ⢸││ Started GET "/page/29" for 127.0.0.1                                   ┃
+│                    ⢰│                     ⢸││ Completed 200 OK in 26ms                                               ┃
+│                    ⢸│                     ⢸││ Started GET "/page/30" for 127.0.0.1                ╭─────────────────╮┃
+│ $ bin/rails server                         ││ Completed 200 OK in 33ms                            │ ✖ flaky crashed │┃
+╰────────────────────────────────────────────╯╰─────────────────────────────────────────────────────╰─────────────────╯╯
+ ↑↓ select  ⏎ attach  s start  x stop  r restart  tab log  ? help  q quit  D down                      bprocs  12:04:33

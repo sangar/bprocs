@@ -961,7 +961,7 @@ enum { BRAND_GAP = 2, BRAND_WIDTH = 6 };
 static TuiSize measure_brand(const void *state)
 {
     const App *app = state;
-    String clock = format_clock(app->frame, clock_wall_ns());
+    String clock = format_clock(app->frame, app->wall_ns);
     return (TuiSize) { 2 * BRAND_GAP + BRAND_WIDTH + (int)utf8_width(clock) + 1, 1 };
 }
 
@@ -970,7 +970,7 @@ static void paint_brand(Canvas *canvas, const void *state)
     const App *app = state;
     Screen *screen = canvas_screen(canvas);
     draw_brand(app, screen, BRAND_GAP, 0);
-    String clock = format_clock(app->frame, clock_wall_ns());
+    String clock = format_clock(app->frame, app->wall_ns);
     screen_text(screen, 2 * BRAND_GAP + BRAND_WIDTH, 0, (int)utf8_width(clock), clock, current_theme(app)->muted, 0);
 }
 

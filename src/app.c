@@ -121,9 +121,9 @@ static void select_named(App *app, String name)
     app->selected = 0;
 }
 
-// build_views makes a view for each proc the daemon runs, and one for each
-// group, which keep being expanded and selected by name.
-static void build_views(App *app)
+// build_views makes a view for each proc info lists, and one for each group,
+// which keep being expanded and selected by name.
+static void build_views(App *app, const ClientInfo *info)
 {
     StringList expanded = { 0 };
     for (size_t i = 0; i < app->group_count; i++) {
@@ -133,7 +133,6 @@ static void build_views(App *app)
     }
     String selected = app->row_count > 0 ? str_copy(app->frame, app_selected_view(app)->spec.name) : S("");
     destroy_views(app);
-    const ClientInfo *info = client_info(app->client);
     app->config_path = str_copy(app->arena, info->config_path);
     app->config_files = strlist_copy(app->views_arena, info->config_files);
     for (size_t i = 0; i < app->config_files.count; i++) {
@@ -173,22 +172,29 @@ static void take_clicked_again(Element list, size_t row, void *state);
 App *app_create(Client *client, size_t theme_index, String theme_path, ColorDepth color_depth,
                 const UserConfig *user_config)
 {
+    App *app = app_create_detached(client_info(client), theme_index, theme_path, color_depth, user_config);
+    app->client = client;
+    return app;
+}
+
+App *app_create_detached(const ClientInfo *info, size_t theme_index, String theme_path, ColorDepth color_depth,
+                         const UserConfig *user_config)
+{
     Arena *arena = arena_create(0);
     App *app = arena_push(arena, sizeof *app);
     app->arena = arena;
     app->frame = arena_create(0);
     app->views_arena = arena_create(0);
-    app->client = client;
     app->theme_index = theme_index;
     app->theme_path = str_copy(arena, theme_path);
     if (theme_index == theme_count()) {
-        FileInfo info = { 0 };
+        FileInfo theme_file = { 0 };
         Err err = { 0 };
-        if (file_info_follow(theme_path, &info, &err) != ERR_OK ||
+        if (file_info_follow(theme_path, &theme_file, &err) != ERR_OK ||
             theme_load(arena, theme_path, &app->file_theme, &err) != ERR_OK) {
             app->theme_index = 0;
         }
-        app->theme_mtime_ns = info.mtime_ns;
+        app->theme_mtime_ns = theme_file.mtime_ns;
     }
     app->user_config_path = str_copy(arena, user_config->path);
     app->shown_boxes = user_config->boxes;
@@ -198,9 +204,10 @@ App *app_create(Client *client, size_t theme_index, String theme_path, ColorDept
     atomic_init(&app->stop_signal, false);
     app->all = (ProcView) {
         .spec = { .name = S("all") },
-        .log = logbuf_create(client_info(client)->scrollback, LOG_BYTES),
+        .log = logbuf_create(info->scrollback, LOG_BYTES),
     };
-    build_views(app);
+    build_views(app, info);
+    app->screen = screen_create(color_depth);
     app->ui = tui_create(arena, color_depth);
     ui_build(app, (UiEvents) {
                       .dialog = take_dialog_event,
@@ -217,6 +224,7 @@ void app_destroy(App *app)
     }
     destroy_views(app);
     logbuf_destroy(app->all.log);
+    screen_destroy(app->screen);
     mutex_destroy(&app->wake_lock);
     arena_destroy(app->daemons_arena);
     arena_destroy(app->views_arena);
@@ -413,7 +421,7 @@ static void reconnect(App *app, const char *done)
         return;
     }
     app->client = client;
-    build_views(app);
+    build_views(app, client_info(client));
     app->layout = layout_compute(screen_width(app->screen), screen_height(app->screen), app->row_count, app->shown_boxes);
     if (subscribe(app, &err) != ERR_OK) {
         toast(app, "%s", err.msg);
@@ -503,7 +511,7 @@ static void take_all_stats(App *app, const Node *header)
     }
 }
 
-static void take_message(App *app, ClientMessage *message)
+void app_take_message(App *app, const ClientMessage *message)
 {
     const Node *header = message->header;
     if (header == nullptr) {
@@ -543,19 +551,24 @@ static void take_messages(App *app)
 {
     ClientMessage message;
     while (app->client != nullptr && client_next(app->client, &message)) {
-        take_message(app, &message);
+        app_take_message(app, &message);
         client_message_release(&message);
         app->dirty = true;
     }
 }
 
+void app_set_size(App *app, int columns, int rows)
+{
+    screen_resize(app->screen, columns, rows);
+    app->layout = layout_compute(columns, rows, app->row_count, app->shown_boxes);
+    send_size(app);
+    app->dirty = true;
+}
+
 static void resize(App *app)
 {
     TerminalSize size = terminal_size(app->terminal);
-    screen_resize(app->screen, size.columns, size.rows);
-    app->layout = layout_compute(size.columns, size.rows, app->row_count, app->shown_boxes);
-    send_size(app);
-    app->dirty = true;
+    app_set_size(app, size.columns, size.rows);
 }
 
 // ---- actions ----
@@ -947,7 +960,7 @@ static void switch_project(App *app)
     app->show_all = false;
     app->daemon_gone = false;
     detach(app);
-    build_views(app);
+    build_views(app, client_info(client));
     app->layout = layout_compute(screen_width(app->screen), screen_height(app->screen), app->row_count, app->shown_boxes);
     if (subscribe(app, &err) != ERR_OK) {
         toast(app, "%s", err.msg);
@@ -1265,13 +1278,30 @@ static void read_input(App *app)
     app->dirty = true;
 }
 
+void app_feed(App *app, String bytes)
+{
+    while (bytes.len > 0) {
+        Event event;
+        size_t used;
+        input_decode(bytes, true, &event, &used);
+        take_input(app, &event);
+        bytes = str_slice(bytes, used, bytes.len);
+    }
+    app->dirty = true;
+}
+
 // ---- the loop ----
 
-// set_now reads the clock for the app and for the tree's animations.
+void app_set_time(App *app, int64_t now_ns, int64_t wall_ns)
+{
+    app->now_ns = now_ns;
+    app->wall_ns = wall_ns;
+    tui_set_time(app->ui, now_ns / NS_PER_MILLISECOND);
+}
+
 static void set_now(App *app)
 {
-    app->now_ns = clock_monotonic_ns();
-    tui_set_time(app->ui, app->now_ns / NS_PER_MILLISECOND);
+    app_set_time(app, clock_monotonic_ns(), clock_wall_ns());
 }
 
 static void tick(App *app)
@@ -1303,6 +1333,12 @@ static void tick(App *app)
     if (app->attached && !selected_active(app)) {
         detach(app);
     }
+}
+
+void app_frame(App *app)
+{
+    tick(app);
+    ui_frame(app);
 }
 
 static void draw(App *app)
@@ -1383,7 +1419,6 @@ Error app_run(App *app, Err *err)
         return watching;
     }
     write_out(app, S(ENTER_SCREEN));
-    app->screen = screen_create(app->color_depth);
     set_now(app);
     app->started_ns = app->now_ns;
     app->next_sample_ns = app->now_ns;
@@ -1395,7 +1430,6 @@ Error app_run(App *app, Err *err)
         }
     }
     write_out(app, S(LEAVE_SCREEN));
-    screen_destroy(app->screen);
     signal_watch_stop(watch);
     mutex_lock(&app->wake_lock);
     app->closing = true;

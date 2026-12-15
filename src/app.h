@@ -112,6 +112,7 @@ typedef struct App {
     SystemStats system;
 
     int64_t now_ns;
+    int64_t wall_ns; // the time of day the footer shows
     int64_t started_ns;
     int64_t next_sample_ns;
     int64_t last_frame_ns;
@@ -151,6 +152,19 @@ void app_destroy(App *app);
 // app_run takes over the terminal until the user quits or the daemon has
 // brought everything down at the user's request.
 [[nodiscard]] Error app_run(App *app, Err *err);
+
+// Without a daemon or a terminal, as the snapshot tests run it:
+// app_create_detached makes an App of the procs info lists, with no client;
+// app_take_message, app_feed, app_set_time and app_set_size stand in for the
+// daemon, the keys and clicks the terminal sends as bytes, the clocks and the
+// terminal's size; and app_frame draws a frame on app->screen, as app_run does.
+App *app_create_detached(const ClientInfo *info, size_t theme_index, String theme_path, ColorDepth color_depth,
+                         const UserConfig *user_config);
+void app_take_message(App *app, const ClientMessage *message);
+void app_feed(App *app, String bytes);
+void app_set_time(App *app, int64_t now_ns, int64_t wall_ns);
+void app_set_size(App *app, int columns, int rows);
+void app_frame(App *app);
 
 // app_theme is the theme the TUI draws in.
 const Theme *app_theme(const App *app);

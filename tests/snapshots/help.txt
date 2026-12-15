@@ -1,0 +1,40 @@
+╭┤ cpu ├───────────────────┤ load 2.38 3.03 3.50 ├─╮╭┤ mem ├─────────────────┤ 80% ├─╮╭┤ net ├─────────────────────────╮
+│ total 30%                        C0  ■■■■■■  10% ││used                   15G / 18G││⢰▼ 4.9 KB/s⡆  ⢰   ⡆max 5.9 KB/s │
+│                                  C1  ■■■■■■  20% ││■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■││⣿  ⣼⡇ ⢠⣿  ⣼⡇ ⢠⣿  ⣼⡇ ⢠⣿  ⣼⡇ ⢠⣿  ⣼│
+│                                  C2  ■■■■■■  30% ││swap                 8.0G / 9.0G││⣿ ⣰⣿⡇⢀⣾⣿ ⣰⣿⡇⢀⣾⣿ ⣰⣿⡇⢀⣾⣿ ⣰⣿⡇⢀⣾⣿ ⣰⣿│
+│                                  C3  ■■■■■■  40% ││■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■││⣿⢠⣿⣿⡇⣼⣿⣿⢠⣿⣿⡇⣼⣿⣿⢠⣿⣿⡇⣼⣿⣿⢠⣿⣿⡇⣼⣿⣿⢠⣿⣿│
+│                                  C4  ■■■■■■  50% ││⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀││⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙⠈⠃⠙│
+│ ⡄ ⢠  ⡄ ⢠  ⡄ ⢠  ⡄ ⢠  ⡄ ⢠  ⡄ ⢠  ⡄ ⢠C5  ■■■■■■  60% ││⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿││                                │
+│⣼⡇⣠⣿⢀⣼⡇⣠⣿⢀⣼⡇⣠⣿⢀⣼⡇⣠⣿⢀⣼⡇⣠⣿⢀⣼⡇⣠⣿⢀╭┤ keys ├────────────────────────────────┤ tokyo-night ├─╮                              │
+│⣿up 9d01h⣾⣿⣷⣿⣿⣾⣿⣷⣿⣿⣾⣿⣷⣿⣿⣾⣿⣷⣿⣿⣾│                                                        │ 1.0 KB/s                     │
+╰──────────────────────────────│  ↑ ↓  j k     select a process, or scroll the log      │──────────────────────────────╯
+╭┤ procs ├─────────────────────│  enter  i     attach: type into the process            │───────────────────┤ ● live ├─╮
+│   name         port     cpu  │  h l  ← →     hide or show an app's processes; enter   │                              │
+│▎● db           :5432     0%  │  ctrl-a       detach again                             │                              │
+│ ✔ migrate                 ·  │  tab          move between the list and the log        │                              │
+│ ● web          :3000     1%  │  s  x  r      start, stop, restart                     │                              │
+│ ✖ flaky                   ·  │  K            kill at once (SIGKILL)                   │                              │
+│ ○ console                 ·  │  S  X         start all, stop all                      │                              │
+│ ⠋ ▸ shop                 0%  │  D            down: stop everything, then quit         │                              │
+╰──────────────────────────────│  pgup pgdn    scroll the log a page                    │                              │
+╭┤ db ├────────────────────────│  g  G         oldest output, newest output             │                              │
+│ pid 1000  up 5m27s  procs 1  │  f  c         follow on or off, clear the log          │                              │
+│ cpu 0.0%            │ mem 2.0│  /  n N       search the log, next older, next newer   │                              │
+│                     │        │  &            show only the lines found, or all again  │                              │
+│                     │        │  a            the log of every process together        │                              │
+│                     │        │  o            open http://localhost:port               │                              │
+│                     │        │  p            switch to another running project        │                              │
+│                     │        │  R            reload the config                        │                              │
+│                     │        │  1 2 3 4      hide or show cpu, mem, net, details      │                              │
+│                     │        │  t            next colour theme                        │                              │
+│                     │        │  q            quit, leaving everything running         │                              │
+│                     │        │  mouse        click to select, wheel to scroll         │                              │
+│                     │        │                                                        │                              │
+│                     │        ╰────────────────────────────────────────────────────────╯                              │
+│                     │                     ⢸││                                                                        │
+│                     │                     ⢸││                                                                        │
+│                     │                     ⢸││                                                                        │
+│                     │                     ⢸││                                                     ╭─────────────────╮│
+│ $ postgres -D .data/db                     ││ database system is ready to accept connections      │ ✖ flaky crashed ││
+╰────────────────────────────────────────────╯╰─────────────────────────────────────────────────────╰─────────────────╯╯
+ ↑↓ select  ⏎ attach  s start  x stop  r restart  tab log  ? help  q quit  D down                      bprocs  12:04:33

@@ -6,6 +6,7 @@
 //     ./nob release         optimised binary              -> out/release/bprocs
 //     ./nob test            build and run the tests (debug)
 //     ./nob check           modern-c contract check, then the tests
+//     ./nob bless           build the tests and rewrite tests/snapshots/ from what they draw
 //     ./nob cross           release binary for every target with zig cc
 //     ./nob install         release binary              -> $DESTDIR$PREFIX/bin/bprocs
 //     ./nob uninstall       remove $DESTDIR$PREFIX/bin/bprocs
@@ -791,7 +792,8 @@ static void build_program(const Build *build, char *binary)
     link_binary(build, &main_object, project, libtui, libmc, binary);
 }
 
-static int build_and_run_tests(const Build *build)
+// build_and_run_tests runs the tests, passing argument to them when it is not NULL.
+static int build_and_run_tests(const Build *build, const char *argument)
 {
     char libmc[PATH_MAX_LEN];
     char libtui[PATH_MAX_LEN];
@@ -807,6 +809,9 @@ static int build_and_run_tests(const Build *build)
     link_binary(build, &test_objects, project, libtui, libmc, binary);
     Command run = { 0 };
     command_push(&run, binary);
+    if (argument != NULL) {
+        command_push(&run, argument);
+    }
     return command_run(&run);
 }
 
@@ -965,13 +970,16 @@ int main(int argc, char **argv)
         return 0;
     }
     if (strcmp(mode, "test") == 0) {
-        return build_and_run_tests(&build);
+        return build_and_run_tests(&build, NULL);
+    }
+    if (strcmp(mode, "bless") == 0) {
+        return build_and_run_tests(&build, "--bless");
     }
     if (strcmp(mode, "check") == 0) {
         int status = run_check();
-        return status != 0 ? status : build_and_run_tests(&build);
+        return status != 0 ? status : build_and_run_tests(&build, NULL);
     }
 
-    fprintf(stderr, "build: unknown mode '%s'\nmodes: build, release, test, check, cross, install, uninstall, clean, hash DIR\n", mode);
+    fprintf(stderr, "build: unknown mode '%s'\nmodes: build, release, test, bless, check, cross, install, uninstall, clean, hash DIR\n", mode);
     return 2;
 }
