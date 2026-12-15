@@ -29,7 +29,3 @@ void ui_show_down(App *app);
 // date with the app's state at app->now_ns.
 void ui_frame(App *app);
 
-// ui_animating reports whether the picture changes with time alone, so the
-// app keeps drawing frames without new events.
-bool ui_animating(App *app);
-

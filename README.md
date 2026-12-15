@@ -98,7 +98,7 @@ With `--wait`, it stops everything once that proc ends and exits with its exit s
 | `q` | quit, leaving everything running |
 | `D` | down: stop everything, then quit; `D` again kills them |
 
-`SIGTERM` or `SIGINT` from outside quits the same way as `q`.
+`SIGTERM` or `SIGINT` from outside quits the same way as `q`. `Ctrl-Z` suspends the TUI, unless a process is attached; `fg` brings it back.
 
 ## Configuration
 
