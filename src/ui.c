@@ -1305,12 +1305,23 @@ void ui_frame(App *app)
         element_set_hidden(app->boxes[kind], !box_shown(app, kind));
         element_invalidate(app->boxes[kind], WORK_LAYOUT);
     }
-    if (app->view_count > 0) {
-        update_procs(app);
-        update_log(app);
+    if (app->view_count == 0) {
+        update_footer(app);
+        tui_frame(app->ui, app->frame, app->screen);
+        return;
     }
+    update_procs(app);
+    update_log(app);
     update_footer(app);
+    TuiLogPosition before = app_log_view(app)->position;
     tui_frame(app->ui, app->frame, app->screen);
+    // The log view settles where it shows as it paints, back to the newest
+    // lines when they all fit: draw again so that its border says where.
+    TuiLogPosition after = app_log_view(app)->position;
+    if (after.held != before.held || after.anchor != before.anchor) {
+        update_log(app);
+        tui_frame(app->ui, app->frame, app->screen);
+    }
 }
 
 bool ui_animating(App *app)

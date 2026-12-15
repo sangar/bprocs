@@ -61,6 +61,8 @@ static const Snapshot SNAPSHOTS[] = {
     { "search_typed", 120, 40, { "j", "j", "/", "G", "E", "T" } },
     { "search_filtered", 120, 40, { "j", "j", "/", "G", "E", "T", "\r", "&" } },
     { "log_scrolled", 120, 40, { "j", "j", "\t", "k", "k", "k" } },
+    // db's log fits, so scrolling it leaves it live.
+    { "short_log_scrolled", 120, 40, { "\t", "k" } },
     { "group_expanded", 120, 40, { "j", "j", "j", "j", "j", "l" } },
     // A click on the shop row selects it, a second one opens it, and one on web selects web.
     { "clicks", 120, 40, { "\x1b[<0;6;18M", "\x1b[<0;6;18M", "\x1b[<0;6;15M" } },
