@@ -105,7 +105,7 @@ static void draw_cores(App *app, Rect area, int columns)
         int y = area.y + (int)(i % rows);
         float share = stats->cores[i];
         screen_text(app->screen, x, y, 3, str_format(app->frame, "C%zu", i), theme->muted, 0);
-        draw_meter(app->screen, x + 4, y, 6, share, theme->cpu, theme->faint);
+        draw_meter(app->screen, x + 4, y, 6, share, theme->cpu, theme->faint, (MeterGlyphs) { 0 });
         String percent = str_format(app->frame, "%3.0f%%", (double)share * 100.0);
         screen_text(app->screen, x + 11, y, 4, percent, gradient_at(theme->cpu, share), 0);
     }
@@ -169,11 +169,11 @@ static void draw_memory(App *app, Rect rect)
     }
     int y = inner.y;
     draw_usage_line(app, inner.x, y++, inner.width, S("used"), stats->memory_used, stats->memory_total);
-    draw_meter(app->screen, inner.x, y++, inner.width, share, theme->memory, theme->faint);
+    draw_meter(app->screen, inner.x, y++, inner.width, share, theme->memory, theme->faint, (MeterGlyphs) { 0 });
     if (stats->swap_total > 0 && inner.height >= 6) {
         float swap = (float)((double)stats->swap_used / (double)stats->swap_total);
         draw_usage_line(app, inner.x, y++, inner.width, S("swap"), stats->swap_used, stats->swap_total);
-        draw_meter(app->screen, inner.x, y++, inner.width, swap, theme->memory, theme->faint);
+        draw_meter(app->screen, inner.x, y++, inner.width, swap, theme->memory, theme->faint, (MeterGlyphs) { 0 });
     }
     Rect graph = { inner.x, y, inner.width, inner.y + inner.height - y };
     if (graph.height > 0) {
@@ -404,7 +404,7 @@ static void draw_usage(App *app, Columns columns, int y, const ProcStats *stats,
     }
     if (columns.spark) {
         float scale = fmaxf(1.0f, history_peak(&stats->cpu, SPARK_WIDTH));
-        draw_sparkline(app->screen, columns.spark_x, y, SPARK_WIDTH, &stats->cpu, scale, theme->cpu, theme->faint);
+        draw_sparkline(app->screen, columns.spark_x, y, SPARK_WIDTH, &stats->cpu, scale, theme->cpu, theme->faint, (String) { 0 });
     }
     if (columns.memory) {
         String memory = active && stats->memory_now > 0 ? format_size(app->frame, stats->memory_now) : S("·");
@@ -1218,7 +1218,7 @@ static void draw_going_down(App *app)
     screen_glyph(app->screen, rect.x + 3, rect.y + 2, spinner_glyph(app->now_ns), theme->starting, 0);
     screen_text(app->screen, rect.x + 5, rect.y + 2, rect.width - 8, text, theme->text, 0);
     float done = app->down_total > 0 ? 1.0f - (float)left / (float)app->down_total : 1.0f;
-    draw_meter(app->screen, rect.x + 3, rect.y + 3, rect.width - 6, done, theme->cpu, theme->faint);
+    draw_meter(app->screen, rect.x + 3, rect.y + 3, rect.width - 6, done, theme->cpu, theme->faint, (MeterGlyphs) { 0 });
     screen_text(app->screen, rect.x + 3, rect.y + 4, rect.width - 6, S("D again kills them · q leaves"), theme->muted,
                 ATTR_ITALIC);
 }
