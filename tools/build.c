@@ -13,9 +13,9 @@
 //     ./nob hash DIR        print the deps.lock hash of DIR
 //
 // Host builds compile with $CC, or cc when it is unset. $PREFIX defaults to ~/.local.
-// Every build fetches libmc and libtui into deps/ when they do not match
-// deps.lock, builds libmc there with its own build program, and compiles
-// libtui's sources against that libmc, refusing a libtui that pins another.
+// Every build fetches libtui into deps/ when it does not match deps.lock, and
+// the libmc libtui's own deps.lock pins into deps/libtui/deps/, builds libmc
+// there with its own build program, and compiles libtui's sources against it.
 
 #include <dirent.h>
 #include <errno.h>
@@ -63,7 +63,8 @@ static const char *const WARNING_FLAGS[] = {
 };
 static const char *const DEBUG_FLAGS[] = { "-g", "-O0", "-fsanitize=address,undefined", "-fno-omit-frame-pointer" };
 static const char *const RELEASE_FLAGS[] = { "-O2" };
-static const char *const INCLUDE_FLAGS[] = { "-Isrc", "-Ideps/libtui/include", "-Ideps/libmc/include" };
+static const char *const INCLUDE_FLAGS[] = { "-Isrc", "-Ideps/libtui/include", "-Ideps/libtui/deps/libmc/include" };
+static const char *const LIBMC_DIR = "deps/libtui/deps/libmc";
 static const char *const SOURCE_DIRECTORIES[] = { "src", "src/platform" };
 static const char *const MAIN_SOURCE = "src/main.c";
 
@@ -437,13 +438,13 @@ static void only_entry(const char *directory, char *out)
     }
 }
 
-// fetch_dependency makes deps/<name> match its deps.lock line, downloading
-// the archive when it does not.
-static void fetch_dependency(const char *name)
+// fetch_dependency makes <parent>/<name> match the line of name in the
+// deps.lock at lock, downloading the archive when it does not.
+static void fetch_dependency(const char *lock, const char *name, const char *parent)
 {
-    Locked locked = read_lock("deps.lock", name);
+    Locked locked = read_lock(lock, name);
     char directory[PATH_MAX_LEN];
-    snprintf(directory, sizeof directory, "deps/%s", name);
+    snprintf(directory, sizeof directory, "%s/%s", parent, name);
     char actual[LOCK_HASH_LEN];
     tree_hash(directory, actual);
     if (strcmp(actual, locked.hash) == 0) {
@@ -476,10 +477,10 @@ static void fetch_dependency(const char *name)
     only_entry(staging, unpacked);
     tree_hash(unpacked, actual);
     if (strcmp(actual, locked.hash) != 0) {
-        fprintf(stderr, "build: %s holds %s,\ndeps.lock says %s\n", locked.url, actual, locked.hash);
+        fprintf(stderr, "build: %s holds %s,\n%s says %s\n", locked.url, actual, lock, locked.hash);
         exit(1);
     }
-    mkdir_p("deps");
+    mkdir_p(parent);
     remove_tree(directory);
     if (rename(unpacked, directory) != 0) {
         fprintf(stderr, "build: cannot move %s to %s: %s\n", unpacked, directory, strerror(errno));
@@ -689,15 +690,22 @@ static void archive(const Build *build, const FileList *objects, const char *lib
     write_text(members_path, members);
 }
 
-// build_libmc fetches libmc and runs its own build program in deps/libmc,
-// which fetches libmc's dependencies and builds its library incrementally:
-// with sanitizers for debug builds, and for every target for cross builds.
+// fetch_dependencies fetches libtui, then the libmc libtui's own deps.lock
+// pins: a program links one libmc, the one libtui is built for.
+static void fetch_dependencies(void)
+{
+    fetch_dependency("deps.lock", "libtui", "deps");
+    fetch_dependency("deps/libtui/deps.lock", "libmc", "deps/libtui/deps");
+}
+
+// build_libmc runs libmc's own build program in LIBMC_DIR, which fetches
+// libmc's dependencies and builds its library incrementally: with sanitizers
+// for debug builds, and for every target for cross builds.
 static void build_libmc(const Build *build, char *libmc)
 {
-    fetch_dependency("libmc");
     char root[PATH_MAX_LEN];
-    if (getcwd(root, sizeof root) == NULL || chdir("deps/libmc") != 0) {
-        fprintf(stderr, "build: cannot enter deps/libmc\n");
+    if (getcwd(root, sizeof root) == NULL || chdir(LIBMC_DIR) != 0) {
+        fprintf(stderr, "build: cannot enter %s\n", LIBMC_DIR);
         exit(1);
     }
     if (access("nob", X_OK) != 0) {
@@ -717,23 +725,9 @@ static void build_libmc(const Build *build, char *libmc)
         exit(1);
     }
     if (build->target != NULL) {
-        snprintf(libmc, PATH_MAX_LEN, "deps/libmc/out/%s/release/libmc.a", build->target->name);
+        snprintf(libmc, PATH_MAX_LEN, "%s/out/%s/release/libmc.a", LIBMC_DIR, build->target->name);
     } else {
-        snprintf(libmc, PATH_MAX_LEN, "deps/libmc/out/%s/libmc.a", build->release ? "release" : "debug");
-    }
-}
-
-// fetch_libtui fetches libtui and refuses it when it pins another libmc than
-// this project does: a program links one libmc, which libtui must be built for.
-static void fetch_libtui(void)
-{
-    fetch_dependency("libtui");
-    Locked ours = read_lock("deps.lock", "libmc");
-    Locked libtuis = read_lock("deps/libtui/deps.lock", "libmc");
-    if (strcmp(ours.hash, libtuis.hash) != 0) {
-        fprintf(stderr, "build: libtui %s pins libmc %s, deps.lock pins libmc %s; pin the same libmc\n",
-                read_lock("deps.lock", "libtui").version, libtuis.version, ours.version);
-        exit(1);
+        snprintf(libmc, PATH_MAX_LEN, "%s/out/%s/libmc.a", LIBMC_DIR, build->release ? "release" : "debug");
     }
 }
 
@@ -741,8 +735,8 @@ static void fetch_libtui(void)
 // without its main, so the binary and the tests link only the modules they call.
 static void build_libraries(const Build *build, char *libmc, char *libtui, char *project)
 {
+    fetch_dependencies();
     build_libmc(build, libmc);
-    fetch_libtui();
     mkdir_p(build->obj_dir);
     discard_stale_objects(build);
 
@@ -922,8 +916,7 @@ static int run_uninstall(void)
 // run_check fetches the dependencies first, since the checker compares them with deps.lock.
 static int run_check(void)
 {
-    fetch_dependency("libmc");
-    fetch_libtui();
+    fetch_dependencies();
     const char *home = getenv("HOME");
     char checker[PATH_MAX_LEN];
     snprintf(checker, sizeof checker, "%s/.agents/tools/modern-c/modern-c", home == NULL ? "" : home);

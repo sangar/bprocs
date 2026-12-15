@@ -278,7 +278,7 @@ ansi: ["#15161e", "#f7768e", "#9ece6a", "#e0af68",      # what the procs' 16 col
 | Platforms | macOS aarch64, Linux x86_64, Linux aarch64 |
 | Cross builds | `./nob cross` with [zig](https://ziglang.org) 0.15.2 |
 | Profile | Modern C Level 2 |
-| Dependencies | [libmc](https://github.com/sangar/libmc) and [libtui](https://github.com/sangar/libtui), pinned in `deps.lock` and fetched by the build into `deps/`. libmc's own build program builds it; the build compiles libtui against that libmc and refuses a libtui that pins another |
+| Dependencies | [libtui](https://github.com/sangar/libtui), pinned in `deps.lock` and fetched by the build into `deps/`, and the [libmc](https://github.com/sangar/libmc) libtui's own `deps.lock` pins, fetched into `deps/libtui/deps/`. libmc's own build program builds it; the build compiles libtui against that libmc |
 
 Windows is not supported: it has no pseudo-terminals of the POSIX kind, and libmc has no Windows platform layer.
 
