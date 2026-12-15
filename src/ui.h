@@ -2,9 +2,21 @@
 
 #include "app.h"
 
-// ui_build makes the tree under app->body: a box for each UiBox, the toast,
-// and the dialogs, whose events go to dialog_event first.
-void ui_build(App *app, bool (*dialog_event)(Element dialog, const Event *event, void *state));
+// UiEvents are what the tree hands the app, each given the app: the events
+// of the dialog that shows, before the dialog's own; the user moving the
+// list's selection to row; and the user clicking the selected row again.
+typedef struct UiEvents {
+    bool (*dialog)(Element dialog, const Event *event, void *app);
+    void (*selected)(Element list, size_t row, void *app);
+    void (*clicked_again)(Element list, size_t row, void *app);
+} UiEvents;
+
+// ui_build makes the tree: a box for each UiBox, the list of rows and the
+// log view in theirs, the toast, and the dialogs.
+void ui_build(App *app, UiEvents events);
+
+// ui_log is the log view, showing the lines of app_log_view.
+Element ui_log(App *app);
 
 // ui_show_help, ui_show_switcher and ui_show_down present a dialog: the
 // keys, the daemons with the current one selected, and going down, which
@@ -21,5 +33,3 @@ void ui_frame(App *app);
 // app keeps drawing frames without new events.
 bool ui_animating(App *app);
 
-// ui_list_rows is how many rows the list shows at once.
-int ui_list_rows(const App *app);

@@ -11,16 +11,11 @@
 #include "mc/platform/terminal.h"
 #include "proc.h"
 #include "tui/screen.h"
+#include "tui/log.h"
 #include "tui/tui.h"
 #include "stats.h"
 #include "theme.h"
 #include "userconfig.h"
-
-typedef enum Focus {
-    FOCUS_PROCS,
-    FOCUS_LOG,
-    FOCUS_INPUT, // keys go to the selected process
-} Focus;
 
 // ProcView is what the UI keeps about one process, as the daemon reports it.
 typedef struct ProcView {
@@ -28,15 +23,13 @@ typedef struct ProcView {
     ProcStatus status;
     LogBuffer *log;
     ProcStats stats;
-    // The log shows its newest lines while following, otherwise line anchor at the bottom.
-    bool following;
-    uint64_t anchor;
+    TuiLogPosition position; // where its log shows from; the zero position follows the newest lines
     ProcState seen_state;
     int64_t state_changed_ns;
     uint64_t merged; // the first of its lines not yet in the merged log
 } ProcView;
 
-enum { SEARCH_LIMIT = 120 };
+enum { SEARCH_LIMIT = 120, LABEL_BYTES = 256 };
 
 // UiBox is a part of the screen ui.c draws, each an element of the tree.
 typedef enum UiBox {
@@ -78,9 +71,8 @@ typedef struct App {
     size_t group_count;
     Row *rows; // what the list shows
     size_t row_count;
-    size_t selected;    // a row
-    size_t list_offset; // the first row the list shows
-    Focus focus;
+    size_t selected; // a row
+    bool attached;   // keys go to the selected process
     size_t theme_index; // theme_count() for the theme file
     Theme file_theme;
     String theme_path; // empty without a theme file
@@ -90,8 +82,14 @@ typedef struct App {
     InputReader reader;
     Screen *screen;
     Tui *ui;
-    Element body; // takes every key and pointer event
     Element boxes[UI_BOX_COUNT];
+    Element procs; // the list of rows
+    Element log;   // the log view
+    // What the borders of the list and the log show, kept until the next frame.
+    char procs_info[LABEL_BYTES];
+    char log_title[LABEL_BYTES];
+    char log_info[LABEL_BYTES];
+    Rgb ansi[16]; // the theme's, which the log view borrows
     Element toast;
     Element help;     // a dialog
     Element switcher; // a dialog of switcher_list, or of no_daemons when that is empty
@@ -161,5 +159,3 @@ ProcView *app_log_view(App *app);
 size_t app_group_worst(const App *app, size_t group);
 // app_search is the text searched for, empty when none.
 String app_search(const App *app);
-// app_matches is whether a log line holds the search, ignoring case.
-bool app_matches(App *app, String line);

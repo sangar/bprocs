@@ -1,10 +1,8 @@
 #include "app.h"
 
-#include <assert.h>
 #include <string.h>
 
 #include "mc/text/path.h"
-#include "mc/text/unicode.h"
 #include "mc/term/ansi.h"
 #include "protocol.h"
 #include "tui/element.h"
@@ -106,7 +104,6 @@ static void build_groups(App *app, size_t scrollback, StringList expanded)
         app->group_views[i] = (ProcView) {
             .spec = { .name = app->groups[i].name },
             .log = logbuf_create(scrollback, LOG_BYTES),
-            .following = true,
         };
     }
     app->rows = arena_push(app->views_arena, arena_size_mul(app->view_count + app->group_count, sizeof *app->rows));
@@ -160,18 +157,18 @@ static void build_views(App *app)
         app->views[i] = (ProcView) {
             .spec = spec,
             .log = logbuf_create(info->scrollback, LOG_BYTES),
-            .following = true,
         };
     }
     build_groups(app, info->scrollback, expanded);
     select_named(app, selected);
-    app->list_offset = 0;
     logbuf_clear(app->all.log);
-    app->all.following = true;
+    app->all.position = (TuiLogPosition) { 0 };
 }
 
-static bool take_event(Element body, const Event *event, void *state);
+static void detach(App *app);
 static bool take_dialog_event(Element dialog, const Event *event, void *state);
+static void take_selected(Element list, size_t row, void *state);
+static void take_clicked_again(Element list, size_t row, void *state);
 
 App *app_create(Client *client, size_t theme_index, String theme_path, ColorDepth color_depth,
                 const UserConfig *user_config)
@@ -202,16 +199,14 @@ App *app_create(Client *client, size_t theme_index, String theme_path, ColorDept
     app->all = (ProcView) {
         .spec = { .name = S("all") },
         .log = logbuf_create(client_info(client)->scrollback, LOG_BYTES),
-        .following = true,
     };
     build_views(app);
     app->ui = tui_create(arena, color_depth);
-    app->body = element_create(app->ui, (ElementSpec) { .focusable = true, .ops = { .event = take_event }, .state = app });
-    Error added = element_add(tui_root(app->ui), app->body, nullptr);
-    assert(added == ERR_OK);
-    ui_build(app, take_dialog_event);
-    Error focused = element_focus(app->body, nullptr);
-    assert(focused == ERR_OK);
+    ui_build(app, (UiEvents) {
+                      .dialog = take_dialog_event,
+                      .selected = take_selected,
+                      .clicked_again = take_clicked_again,
+                  });
     return app;
 }
 
@@ -303,18 +298,6 @@ static bool group_of(const App *app, size_t index, size_t *group)
 String app_search(const App *app)
 {
     return (String) { app->search, app->search_len };
-}
-
-bool app_matches(App *app, String line)
-{
-    if (app->search_len == 0) {
-        return false;
-    }
-    ArenaMark mark = arena_mark(app->frame);
-    bool found = str_contains(unicode_lower(app->frame, ansi_strip(app->frame, line)),
-                              unicode_lower(app->frame, app_search(app)));
-    arena_release(mark);
-    return found;
 }
 
 // note_after_name adds line to log after name in color, padded to width.
@@ -462,7 +445,7 @@ static void daemon_left(App *app)
     client_close(app->client);
     app->client = nullptr;
     app->daemon_gone = true;
-    app->focus = FOCUS_PROCS;
+    detach(app);
     toast(app, "the daemon stopped · u starts it again");
 }
 
@@ -486,7 +469,7 @@ static void take_snapshot(ProcView *view, const Node *header, String body)
 {
     logbuf_clear(view->log);
     logbuf_write(view->log, body);
-    view->following = true;
+    view->position = (TuiLogPosition) { 0 };
     view->status = status_from_node(node_get(header, S("status")));
     view->seen_state = view->status.state;
     view->stats = (ProcStats) { 0 };
@@ -544,7 +527,7 @@ static void take_message(App *app, ClientMessage *message)
         view->merged = logbuf_end(view->log);
     } else if (str_equal(type, S("cleared")) && view != nullptr) {
         logbuf_clear(view->log);
-        view->following = true;
+        view->position = (TuiLogPosition) { 0 };
         view->merged = logbuf_end(view->log);
     } else if (str_equal(type, S("stats"))) {
         take_all_stats(app, header);
@@ -577,22 +560,28 @@ static void resize(App *app)
 
 // ---- actions ----
 
+// focus gives element the keys. Without procs the list and the log hide, and
+// there is nothing to focus: the first that shows again takes the keys.
+static void focus(Element element)
+{
+    Error focused = element_focus(element, nullptr);
+    unused(focused);
+}
+
+// detach stops sending keys to the selected process.
+static void detach(App *app)
+{
+    if (app->attached) {
+        app->attached = false;
+        focus(app->procs);
+    }
+}
+
 static void select_row(App *app, size_t row)
 {
     if (row < app->row_count && row != app->selected) {
         app->selected = row;
-        if (app->focus == FOCUS_INPUT) {
-            app->focus = FOCUS_PROCS;
-        }
-    }
-}
-
-static void move_selection(App *app, int delta)
-{
-    if (delta < 0 && app->selected > 0) {
-        select_row(app, app->selected - 1);
-    } else if (delta > 0) {
-        select_row(app, app->selected + 1);
+        detach(app);
     }
 }
 
@@ -619,23 +608,17 @@ static int log_page(App *app)
     return rows > 1 ? rows : 1;
 }
 
-// scroll_log moves the bottom of the log view by delta lines, negative
-// toward older output; reaching the newest line follows it again.
+// scroll_log moves the bottom of the log by delta lines, negative toward
+// older output; reaching the newest line follows it again.
 static void scroll_log(App *app, int64_t delta)
 {
-    ProcView *view = app_log_view(app);
-    int64_t first = (int64_t)logbuf_first(view->log);
-    int64_t newest = (int64_t)logbuf_end(view->log) - 1;
-    if (newest < first) {
-        return;
-    }
-    int64_t bottom = (view->following ? newest : (int64_t)view->anchor) + delta;
-    if (bottom >= newest) {
-        view->following = true;
-        return;
-    }
-    view->following = false;
-    view->anchor = (uint64_t)(bottom < first ? first : bottom);
+    tui_log_scroll(ui_log(app), delta);
+}
+
+// follow_log shows the newest lines of the log as they come.
+static void follow_log(App *app)
+{
+    app_log_view(app)->position.held = false;
 }
 
 static void attach(App *app)
@@ -650,9 +633,10 @@ static void attach(App *app)
         toast(app, "%.*s is not running · s starts it", (int)name.len, name.data);
         return;
     }
-    app->focus = FOCUS_INPUT;
+    app->attached = true;
     app->show_all = false;
-    app_selected_view(app)->following = true;
+    app_selected_view(app)->position.held = false;
+    focus(app->log);
 }
 
 // enter expands or collapses a header, and attaches to a proc.
@@ -687,7 +671,7 @@ static void restart_selected(App *app)
 {
     String name = selected_name(app);
     send_simple(app, "restart", name);
-    app_selected_view(app)->following = true;
+    app_selected_view(app)->position.held = false;
     toast(app, "↻ restarting %.*s", (int)name.len, name.data);
 }
 
@@ -731,34 +715,22 @@ static void down(App *app)
     }
     app->going_down = true;
     app->down_total = count_active(app);
-    app->focus = FOCUS_PROCS;
+    detach(app);
     ui_show_down(app);
 }
 
 // jump_to_match scrolls the log to the next line holding the search, older or newer.
 static void jump_to_match(App *app, bool older)
 {
-    ProcView *view = app_log_view(app);
-    uint64_t first = logbuf_first(view->log);
-    uint64_t end = logbuf_end(view->log);
-    if (app->search_len == 0 || end == first) {
+    String search = app_search(app);
+    const LogBuffer *log = app_log_view(app)->log;
+    if (search.len == 0 || logbuf_end(log) == logbuf_first(log)) {
         toast(app, "/ starts a search");
         return;
     }
-    uint64_t bottom = view->following ? end - 1 : view->anchor;
-    uint64_t n = bottom;
-    for (;;) {
-        if (older ? n == first : n + 1 >= end) {
-            toast(app, "no %s line holds \"%.*s\"", older ? "older" : "newer", (int)app->search_len, app->search);
-            return;
-        }
-        n = older ? n - 1 : n + 1;
-        if (app_matches(app, logbuf_line(view->log, n))) {
-            break;
-        }
+    if (!tui_log_find(ui_log(app), app->frame, older)) {
+        toast(app, "no %s line holds \"%.*s\"", older ? "older" : "newer", (int)search.len, search.data);
     }
-    view->following = n + 1 >= end;
-    view->anchor = n;
 }
 
 static void toggle_filter(App *app)
@@ -807,7 +779,7 @@ static void clear_selected(App *app)
         send_simple(app, "clear", app->views[i].spec.name);
     }
     logbuf_clear(app->group_views[row->group].log);
-    app->group_views[row->group].following = true;
+    app->group_views[row->group].position = (TuiLogPosition) { 0 };
 }
 
 // port_spec is the selected proc, or the first proc of the selected group with a port.
@@ -956,7 +928,7 @@ static void switch_project(App *app)
     app->client = client;
     app->show_all = false;
     app->daemon_gone = false;
-    app->focus = FOCUS_PROCS;
+    detach(app);
     build_views(app);
     app->layout = layout_compute(screen_width(app->screen), screen_height(app->screen), app->row_count, app->shown_boxes);
     if (subscribe(app, &err) != ERR_OK) {
@@ -1027,20 +999,14 @@ static void handle_char(App *app, uint32_t c)
     case '?':
         ui_show_help(app);
         return;
-    case 'j':
-        app->focus == FOCUS_LOG ? scroll_log(app, 1) : move_selection(app, 1);
-        return;
-    case 'k':
-        app->focus == FOCUS_LOG ? scroll_log(app, -1) : move_selection(app, -1);
-        return;
     case 'g':
         scroll_log(app, INT32_MIN);
         return;
     case 'G':
-        app_log_view(app)->following = true;
+        follow_log(app);
         return;
     case 'f':
-        app_log_view(app)->following ? scroll_log(app, -1) : (void)(app_log_view(app)->following = true);
+        app_log_view(app)->position.held ? follow_log(app) : scroll_log(app, -1);
         return;
     case '/':
         app->typing_search = true;
@@ -1145,16 +1111,9 @@ static void handle_control(App *app, uint32_t c)
 
 static void handle_key(App *app, Event event)
 {
-    bool log_focused = app->focus == FOCUS_LOG;
     switch (event.key) {
     case KEY_CHAR:
         event.ctrl ? handle_control(app, event.codepoint) : handle_char(app, event.codepoint);
-        return;
-    case KEY_UP:
-        log_focused ? scroll_log(app, -1) : move_selection(app, -1);
-        return;
-    case KEY_DOWN:
-        log_focused ? scroll_log(app, 1) : move_selection(app, 1);
         return;
     case KEY_PAGE_UP:
         scroll_log(app, -log_page(app));
@@ -1168,56 +1127,14 @@ static void handle_key(App *app, Event event)
     case KEY_RIGHT:
         expand_group(app, true);
         return;
-    case KEY_HOME:
-        log_focused ? scroll_log(app, INT32_MIN) : select_row(app, 0);
-        return;
-    case KEY_END:
-        log_focused ? (void)(app_log_view(app)->following = true) : select_row(app, app->row_count - 1);
-        return;
-    case KEY_TAB:
-    case KEY_BACKTAB:
-        app->focus = log_focused ? FOCUS_PROCS : FOCUS_LOG;
-        return;
     case KEY_ENTER:
         enter(app);
         return;
     case KEY_ESCAPE:
-        app->focus = FOCUS_PROCS;
+        focus(app->procs);
         return;
     default:
         return;
-    }
-}
-
-static void handle_mouse(App *app, Event event)
-{
-    const Layout *layout = &app->layout;
-    bool wheel = event.mouse == MOUSE_WHEEL_UP || event.mouse == MOUSE_WHEEL_DOWN;
-    int direction = event.mouse == MOUSE_WHEEL_UP ? -1 : 1;
-    if (rect_contains(layout->log, event.x, event.y)) {
-        if (wheel) {
-            scroll_log(app, direction * WHEEL_LINES);
-        } else if (event.mouse == MOUSE_PRESS && app->focus != FOCUS_INPUT) {
-            app->focus = FOCUS_LOG;
-        }
-        return;
-    }
-    if (!rect_contains(layout->procs, event.x, event.y)) {
-        return;
-    }
-    if (wheel) {
-        move_selection(app, direction);
-        return;
-    }
-    int row = event.y - layout->procs.y - 2;
-    if (event.mouse == MOUSE_PRESS && row >= 0) {
-        size_t clicked = app->list_offset + (size_t)row;
-        // A second click on a header expands or collapses it.
-        if (clicked == app->selected && selected_header(app)) {
-            enter(app);
-        }
-        select_row(app, clicked);
-        app->focus = FOCUS_PROCS;
     }
 }
 
@@ -1256,22 +1173,6 @@ static void handle_event(App *app, Event event)
         take_search_key(app, event);
         return;
     }
-    if (event.key == KEY_MOUSE) {
-        if (app->view_count > 0) {
-            handle_mouse(app, event);
-        }
-        return;
-    }
-    if (app->focus == FOCUS_INPUT) {
-        if (event.key == KEY_CHAR && event.ctrl && event.codepoint == 'a') {
-            app->focus = FOCUS_PROCS;
-            return;
-        }
-        // The program did not ask for paste markers.
-        send_input(app, event.key == KEY_PASTE ? input_paste_text(event.raw) : event.raw);
-        app_selected_view(app)->following = true;
-        return;
-    }
     if (app->view_count == 0) {
         if (event.key == KEY_CHAR && (event.codepoint == 'q' || event.codepoint == 'u' || event.codepoint == 'D' ||
                                       event.codepoint == 'p' || (event.ctrl && event.codepoint == 'c'))) {
@@ -1282,18 +1183,64 @@ static void handle_event(App *app, Event event)
     handle_key(app, event);
 }
 
-// take_event hands the app every event the tree routes to the body.
-static bool take_event(Element body, const Event *event, void *state)
+// take_selected hears the user move the list's selection.
+static void take_selected(Element list, size_t row, void *state)
 {
-    handle_event(state, *event);
-    return true;
+    select_row(state, row);
+}
+
+// take_clicked_again hears a second click on the selected row: a header
+// expands or collapses, a process stays as it is.
+static void take_clicked_again(Element list, size_t row, void *state)
+{
+    App *app = state;
+    if (app->rows[row].header) {
+        enter(app);
+    }
+}
+
+// take_attached_key sends a key to the attached process; ctrl-a detaches.
+static void take_attached_key(App *app, Event event)
+{
+    if (event.key == KEY_CHAR && event.ctrl && event.codepoint == 'a') {
+        detach(app);
+        return;
+    }
+    // The program did not ask for paste markers.
+    send_input(app, event.key == KEY_PASTE ? input_paste_text(event.raw) : event.raw);
+    app_selected_view(app)->position.held = false;
+}
+
+// keeps_key reports whether bprocs takes event before the tree, wherever the
+// focus is: Enter attaches or expands, and the rest scroll the log.
+static bool keeps_key(const Event *event)
+{
+    bool plain = event->key == KEY_CHAR && !event->ctrl && !event->alt;
+    return event->key == KEY_ENTER || event->key == KEY_PAGE_UP || event->key == KEY_PAGE_DOWN ||
+           (plain && (event->codepoint == 'g' || event->codepoint == 'G'));
+}
+
+// take_input routes one event: keys to the attached process, the search
+// being typed or the keys bprocs keeps, the rest through the tree, and what
+// the tree leaves without a dialog to bprocs.
+static void take_input(App *app, const Event *event)
+{
+    bool modal = element_is_live(tui_presented(app->ui));
+    bool key = event->key != KEY_MOUSE;
+    if (!modal && key && (app->attached || app->typing_search || keeps_key(event))) {
+        app->attached ? take_attached_key(app, *event) : handle_event(app, *event);
+        return;
+    }
+    if (!tui_dispatch(app->ui, app->frame, event) && !modal && key) {
+        handle_event(app, *event);
+    }
 }
 
 static void read_input(App *app)
 {
     Event event;
     while (input_read(&app->reader, app->terminal, &event)) {
-        tui_dispatch(app->ui, app->frame, &event);
+        take_input(app, &event);
     }
     app->dirty = true;
 }
@@ -1333,31 +1280,13 @@ static void tick(App *app)
             view->state_changed_ns = app->now_ns;
         }
     }
-    if (app->focus == FOCUS_INPUT && !selected_active(app)) {
-        app->focus = FOCUS_PROCS;
-    }
-}
-
-static void keep_selection_visible(App *app)
-{
-    size_t rows = (size_t)ui_list_rows(app);
-    if (rows == 0) {
-        return;
-    }
-    if (app->selected < app->list_offset) {
-        app->list_offset = app->selected;
-    }
-    if (app->selected >= app->list_offset + rows) {
-        app->list_offset = app->selected - rows + 1;
-    }
-    if (app->list_offset + rows > app->row_count) {
-        app->list_offset = app->row_count > rows ? app->row_count - rows : 0;
+    if (app->attached && !selected_active(app)) {
+        detach(app);
     }
 }
 
 static void draw(App *app)
 {
-    keep_selection_visible(app);
     ui_frame(app);
     StringBuilder out = str_builder_create(app->frame, OUTPUT_CAPACITY);
     str_builder_append(&out, S(ANSI_SYNC_BEGIN));

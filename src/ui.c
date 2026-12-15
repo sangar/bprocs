@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <math.h>
+#include <string.h>
 
 #include "mc/term/ansi.h"
 #include "tui/canvas.h"
@@ -11,7 +12,6 @@
 #include "tui/input.h"
 #include "tui/list.h"
 #include "tui/toast.h"
-#include "mc/text/unicode.h"
 #include "mc/text/utf8.h"
 #include "format.h"
 
@@ -20,7 +20,6 @@ static const float FLASH_MS = 1500.0f;
 
 enum {
     PULSE_MS = 2400,
-    BLINK_MS = 1000,
     CORE_COLUMN = 16, // "C12 ■■■■■■ 100%" and a gap
     NAME_MIN = 12,
 };
@@ -34,9 +33,7 @@ enum {
     GLYPH_RESTART = 0x21BB,   // ↻
     GLYPH_WAITING = 0x25CC,   // ◌
     GLYPH_BLOCKED = 0x2298,   // ⊘
-    GLYPH_SELECTED = 0x258E,  // ▎
     GLYPH_DIVIDER = 0x2502,   // │
-    GLYPH_THUMB = 0x2503,     // ┃
     GLYPH_EXPANDED = 0x25BE,  // ▾
     GLYPH_COLLAPSED = 0x25B8, // ▸
 };
@@ -88,6 +85,24 @@ static Panel panel_style(const App *app, String title, Rgb title_color, String i
         .border = focused ? rgb_mix(theme->focus, theme->border, 0.55f) : theme->border,
         .glow = focused ? theme->focus : rgb_mix(theme->border, theme->focus, 0.4f),
     };
+}
+
+// keep copies as much of text as fits in label, whole characters only, and
+// returns the copy, which lasts until label is written again.
+static String keep(char label[static LABEL_BYTES], String text)
+{
+    size_t len = 0;
+    size_t position = 0;
+    while (position < text.len) {
+        uint32_t codepoint;
+        utf8_decode(text, &position, &codepoint);
+        if (position > LABEL_BYTES) {
+            break;
+        }
+        len = position;
+    }
+    memcpy(label, text.data, len);
+    return (String) { label, len };
 }
 
 Rgb app_accent(const App *app, size_t index)
@@ -371,29 +386,23 @@ static String status_word(App *app, ProcStatus status, Rgb *color)
     return S("");
 }
 
-static void paint_row(App *app, Rect inner, int y, size_t row, const ProcView *view)
+// flash_row reddens the row of a process that has just crashed or failed,
+// fading over FLASH_MS.
+static void flash_row(App *app, Rect inner, int y, const ProcView *view)
 {
-    const Theme *theme = current_theme(app);
-    bool selected = row == app->selected;
-    ProcStatus status = view->status;
+    ProcState state = view->status.state;
     float flash_ms = elapsed_ms(app, view->state_changed_ns);
-    bool flashing = (status.state == PROC_CRASHED || status.state == PROC_FAILED) && flash_ms < FLASH_MS;
+    if ((state != PROC_CRASHED && state != PROC_FAILED) || flash_ms >= FLASH_MS) {
+        return;
+    }
+    Rgb failed = current_theme(app)->failed;
     for (int x = inner.x; x < inner.x + inner.width; x++) {
         Cell *cell = screen_cell(app->canvas, x, y);
-        if (cell == nullptr) {
-            continue;
-        }
-        float along = (float)(x - inner.x) / (float)inner.width;
-        Rgb bg = selected ? rgb_mix(theme->selection, theme->background, along * along * 0.85f) : theme->background;
-        if (flashing) {
+        if (cell != nullptr) {
+            float along = (float)(x - inner.x) / (float)inner.width;
             float strength = (1.0f - flash_ms / FLASH_MS) * (1.0f - along * 0.6f);
-            bg = rgb_mix(bg, theme->failed, strength * 0.45f);
+            cell->bg = rgb_mix(cell->bg, failed, strength * 0.45f);
         }
-        cell->bg = bg;
-    }
-    if (selected) {
-        Rgb marker = app->focus == FOCUS_PROCS ? theme->focus : theme->muted;
-        screen_glyph(app->canvas, inner.x, y, GLYPH_SELECTED, marker, 0);
     }
 }
 
@@ -428,7 +437,7 @@ static void draw_proc_row(App *app, Rect inner, Columns columns, int y, size_t r
     bool selected = row == app->selected;
     bool active = proc_state_active(status.state);
     int indent = app->rows[row].grouped ? GROUP_INDENT : 0;
-    paint_row(app, inner, y, row, view);
+    flash_row(app, inner, y, view);
 
     uint32_t glyph;
     Rgb glyph_color;
@@ -500,7 +509,7 @@ static void draw_header(App *app, Rect inner, Columns columns, int y, size_t row
     size_t up;
     size_t active;
     count_group(app, group, &up, &active);
-    paint_row(app, inner, y, row, view);
+    flash_row(app, inner, y, view);
 
     uint32_t glyph;
     Rgb glyph_color;
@@ -543,51 +552,56 @@ static void draw_list_header(App *app, Rect inner, Columns columns)
     }
 }
 
-// draw_scrollbar puts a thumb on the right border of rect for a view of
-// visible items out of total, starting at first.
-static void draw_scrollbar(App *app, Rect rect, size_t first, size_t visible, size_t total, Rgb color)
+// Hooks are what a widget of the app is given: the app, and what to tell it.
+typedef struct Hooks {
+    App *app;
+    UiEvents events;
+} Hooks;
+
+static void paint_list_header(Canvas *canvas, const void *state)
 {
-    int track = rect.height - 2;
-    if (total <= visible || track < 2) {
+    App *app = ((const Hooks *)state)->app;
+    app->canvas = canvas_screen(canvas);
+    Rect inner = { 0, 0, canvas_size(canvas).width, 1 };
+    if (inner.width >= NAME_MIN) {
+        draw_list_header(app, inner, list_columns(inner));
+    }
+}
+
+static void paint_list_row(Canvas *canvas, size_t row, bool selected, const void *state)
+{
+    App *app = ((const Hooks *)state)->app;
+    app->canvas = canvas_screen(canvas);
+    Rect inner = { 0, 0, canvas_size(canvas).width, 1 };
+    if (inner.width < NAME_MIN) {
         return;
     }
-    int thumb = (int)((size_t)track * visible / total);
-    thumb = thumb < 1 ? 1 : thumb;
-    int start = (int)((size_t)(track - thumb) * first / (total - visible));
-    for (int i = 0; i < thumb; i++) {
-        screen_glyph(app->canvas, rect.x + rect.width - 1, rect.y + 1 + start + i, GLYPH_THUMB, color, 0);
-    }
+    Columns columns = list_columns(inner);
+    app->rows[row].header ? draw_header(app, inner, columns, 0, row) : draw_proc_row(app, inner, columns, 0, row);
 }
 
-int ui_list_rows(const App *app)
+static void list_selected(Element list, size_t row, void *state)
 {
-    int rows = app->layout.procs.height - 3;
-    return rows > 0 ? rows : 0;
+    Hooks *hooks = state;
+    hooks->events.selected(list, row, hooks->app);
 }
 
-static void draw_procs(App *app, Rect rect)
+static void list_clicked_again(Element list, size_t row, void *state)
 {
-    const Theme *theme = current_theme(app);
+    Hooks *hooks = state;
+    hooks->events.clicked_again(list, row, hooks->app);
+}
+
+static void update_procs(App *app)
+{
     size_t running = 0;
     for (size_t i = 0; i < app->view_count; i++) {
         running += proc_state_active(app->views[i].status.state);
     }
     String info = str_format(app->frame, "%zu/%zu up", running, app->view_count);
-    bool focused = app->focus == FOCUS_PROCS;
-    draw_panel(app->canvas, rect, panel_style(app, S("procs"), theme->text, info, theme->running, focused));
-    Rect inner = rect_inner(rect);
-    if (inner.width < NAME_MIN || inner.height < 2) {
-        return;
-    }
-    Columns columns = list_columns(inner);
-    draw_list_header(app, inner, columns);
-    size_t rows = (size_t)ui_list_rows(app);
-    for (size_t i = 0; i < rows && app->list_offset + i < app->row_count; i++) {
-        size_t row = app->list_offset + i;
-        int y = inner.y + 1 + (int)i;
-        app->rows[row].header ? draw_header(app, inner, columns, y, row) : draw_proc_row(app, inner, columns, y, row);
-    }
-    draw_scrollbar(app, rect, app->list_offset, rows, app->row_count, theme->focus);
+    element_set_info(app->procs, keep(app->procs_info, info), tui_rgb(current_theme(app)->running));
+    tui_list_set_count(app->procs, app->row_count);
+    tui_list_select(app->procs, app->selected);
 }
 
 // ---- details of the selected process ----
@@ -795,130 +809,6 @@ static void draw_detail(App *app, Rect rect)
 
 // ---- log ----
 
-typedef struct {
-    App *app;
-    Rect area;
-    int remaining; // rows still free above what is drawn
-} LogCanvas;
-
-// Search is the search text as lower case glyphs and the columns they take.
-typedef struct {
-    uint32_t glyphs[SEARCH_LIMIT];
-    size_t count;
-    int columns;
-} Search;
-
-static Search lowered_search(String text)
-{
-    Search search = { 0 };
-    size_t position = 0;
-    while (position < text.len) {
-        uint32_t glyph;
-        utf8_decode(text, &position, &glyph);
-        search.glyphs[search.count++] = unicode_lower_codepoint(glyph);
-        search.columns += utf8_codepoint_width(glyph);
-    }
-    return search;
-}
-
-// matches_at is whether search shows from (x, row), stepping over the second
-// cell of each wide glyph.
-static bool matches_at(Screen *screen, int x, int row, const Search *search)
-{
-    for (size_t i = 0; i < search->count; i++) {
-        Cell *cell = screen_cell(screen, x, row);
-        if (cell == nullptr || unicode_lower_codepoint(cell->glyph) != search->glyphs[i]) {
-            return false;
-        }
-        x += utf8_codepoint_width(search->glyphs[i]);
-    }
-    return true;
-}
-
-// highlight_matches marks where the search shows in rows y to y + rows of area.
-static void highlight_matches(App *app, Rect area, int y, int rows)
-{
-    Search search = lowered_search(app_search(app));
-    if (search.count == 0 || search.columns > area.width) {
-        return;
-    }
-    const Theme *theme = current_theme(app);
-    for (int row = y; row < y + rows; row++) {
-        for (int x = area.x; x + search.columns <= area.x + area.width; x++) {
-            if (!matches_at(app->canvas, x, row, &search)) {
-                continue;
-            }
-            for (int i = 0; i < search.columns; i++) {
-                Cell *cell = screen_cell(app->canvas, x + i, row);
-                cell->bg = theme->highlight;
-                cell->fg = theme->background;
-            }
-        }
-    }
-}
-
-static TextStyle log_style(const Theme *theme)
-{
-    return (TextStyle) { .fg = theme->text, .ansi = theme->ansi };
-}
-
-// draw_log_line puts line just above what is drawn so far, or as much of
-// its bottom as fits, and returns the row it starts on.
-static int draw_log_line(LogCanvas *canvas, String line)
-{
-    int rows = wrapped_rows(line, canvas->area.width);
-    int skip = rows > canvas->remaining ? rows - canvas->remaining : 0;
-    int shown = rows - skip;
-    int y = canvas->area.y + canvas->remaining - shown;
-    Rect rect = { canvas->area.x, y, canvas->area.width, shown };
-    screen_wrapped(canvas->app->canvas, rect, skip, line, log_style(current_theme(canvas->app)));
-    highlight_matches(canvas->app, canvas->area, y, shown);
-    canvas->remaining -= shown;
-    return y - skip;
-}
-
-// shown is whether the log shows line: every line, or only matches while filtering.
-static bool shown(App *app, String line)
-{
-    return !app->filtering || app_matches(app, line);
-}
-
-// draw_log_from_top fills area with the lines from first on and returns the
-// number of the last line it reached.
-static uint64_t draw_log_from_top(App *app, const LogBuffer *log, Rect area, uint64_t first, uint64_t end)
-{
-    int bottom = area.y + area.height;
-    int y = area.y;
-    uint64_t last = first;
-    for (uint64_t n = first; n < end && y < bottom; n++) {
-        String line = logbuf_line(log, n);
-        if (!shown(app, line)) {
-            continue;
-        }
-        Rect rect = { area.x, y, area.width, bottom - y };
-        screen_wrapped(app->canvas, rect, 0, line, log_style(current_theme(app)));
-        int rows = wrapped_rows(line, area.width);
-        highlight_matches(app, area, y, rows);
-        y += rows;
-        last = n;
-    }
-    return last;
-}
-
-static void draw_cursor(App *app, Rect area, int line_y, String partial)
-{
-    const Theme *theme = current_theme(app);
-    int row;
-    int column;
-    wrapped_end(partial, area.width, &row, &column);
-    Cell *cell = screen_cell(app->canvas, area.x + column, line_y + row);
-    bool visible = (app->now_ns / NS_PER_MILLISECOND / (BLINK_MS / 2)) % 2 == 0;
-    if (cell != nullptr && line_y + row < area.y + area.height && visible) {
-        cell->bg = theme->text;
-        cell->fg = theme->background;
-    }
-}
-
 static String placeholder(ProcStatus status)
 {
     switch (status.state) {
@@ -934,10 +824,10 @@ static String placeholder(ProcStatus status)
     }
 }
 
-static String log_info(App *app, const ProcView *view, uint64_t end, Rgb *color)
+static String log_info(App *app, const ProcView *view, Rgb *color)
 {
     const Theme *theme = current_theme(app);
-    if (app->focus == FOCUS_INPUT) {
+    if (app->attached) {
         *color = theme->highlight;
         return S("attached · ctrl-a detaches");
     }
@@ -945,79 +835,46 @@ static String log_info(App *app, const ProcView *view, uint64_t end, Rgb *color)
         *color = theme->highlight;
         return str_format(app->frame, "only \"%.*s\"", (int)app->search_len, app->search);
     }
-    if (view->following) {
+    if (!view->position.held) {
         *color = theme->running;
         return S("● live");
     }
     *color = theme->starting;
-    return str_format(app->frame, "↓ %llu newer lines", (unsigned long long)(end - 1 - view->anchor));
+    uint64_t end = logbuf_end(view->log);
+    uint64_t newer = end > view->position.anchor + 1 ? end - 1 - view->position.anchor : 0;
+    return str_format(app->frame, "↓ %llu newer lines", (unsigned long long)newer);
 }
 
-static void draw_log(App *app, Rect rect)
+Element ui_log(App *app)
+{
+    ProcView *view = app_log_view(app);
+    tui_log_show(app->log, view->log, &view->position);
+    return app->log;
+}
+
+static void update_log(App *app)
 {
     const Theme *theme = current_theme(app);
-    ProcView *view = app_log_view(app);
-    const ProcSpec *spec = &view->spec;
-    ProcStatus status = view->status;
-    bool attached = app->focus == FOCUS_INPUT;
-    bool focused = attached || app->focus == FOCUS_LOG;
-
-    const LogBuffer *log = view->log;
-    uint64_t first = logbuf_first(log);
-    uint64_t end = logbuf_end(log);
-    String partial = logbuf_partial(log);
-    if (!view->following && (view->anchor < first || view->anchor >= end)) {
-        view->following = true;
-    }
-    Rgb info_color;
-    String info = log_info(app, view, end, &info_color);
-    String title = str_format(app->frame, "log · %.*s", (int)spec->name.len, spec->name.data);
+    memcpy(app->ansi, theme->ansi, sizeof app->ansi);
+    Element log = ui_log(app);
+    const ProcView *view = app_log_view(app);
+    String title = str_format(app->frame, "log · %.*s", (int)view->spec.name.len, view->spec.name.data);
     Rgb title_color = app->show_all ? theme->text : app_accent(app, app->rows[app->selected].proc);
-    Panel box = panel_style(app, title, title_color, info, info_color, focused);
-    if (attached) {
-        box.glow = rgb_mix(theme->highlight, theme->focus, wave(app, PULSE_MS, 0.0f));
-        box.border = rgb_mix(box.glow, theme->border, 0.5f);
+    element_set_title(log, keep(app->log_title, title), tui_rgb(title_color));
+    Rgb info_color;
+    String info = log_info(app, view, &info_color);
+    element_set_info(log, keep(app->log_info, info), tui_rgb(info_color));
+    TuiColor border = { 0 };
+    if (app->attached) {
+        Rgb glow = rgb_mix(theme->highlight, theme->focus, wave(app, PULSE_MS, 0.0f));
+        border = tui_rgb(rgb_mix(glow, theme->border, 0.5f));
     }
-    draw_panel(app->canvas, rect, box);
-    Rect inner = rect_inner(rect);
-    if (inner.width < 4 || inner.height < 1) {
-        return;
-    }
-    Rect area = { inner.x + 1, inner.y, inner.width - 2, inner.height };
-    LogCanvas canvas = { .app = app, .area = area, .remaining = area.height };
-    if (view->following && partial.len > 0 && shown(app, partial)) {
-        int y = draw_log_line(&canvas, partial);
-        if (attached) {
-            draw_cursor(app, area, y, partial);
-        }
-    }
-    uint64_t n = view->following ? end : view->anchor + 1;
-    while (canvas.remaining > 0 && n > first) {
-        n--;
-        if (shown(app, logbuf_line(log, n))) {
-            draw_log_line(&canvas, logbuf_line(log, n));
-        }
-    }
-    if (!view->following && canvas.remaining > 0) {
-        // Scrolled back to the oldest output, which does not fill the view:
-        // show it from the top and the newer lines after it.
-        screen_paint(app->canvas, area, theme->background);
-        view->anchor = draw_log_from_top(app, log, area, first, end);
-        view->following = view->anchor + 1 >= end;
-    }
-    bool empty = end == first && partial.len == 0;
-
-    if (empty) {
-        String text = app->show_all                       ? S("lines of every process show here as they come")
-                      : app->rows[app->selected].header ? S("lines of its processes show here as they come")
-                                                        : placeholder(status);
-        int x = area.x + (area.width - (int)utf8_width(text)) / 2;
-        screen_text(app->canvas, x, area.y + area.height / 2, area.width, text, theme->muted, ATTR_ITALIC);
-    }
-    size_t total = (size_t)(end - first);
-    size_t bottom = view->following ? total : (size_t)(view->anchor - first + 1);
-    size_t visible = min_size((size_t)area.height, total);
-    draw_scrollbar(app, rect, bottom > visible ? bottom - visible : 0, visible, total, theme->focus);
+    element_set_border_color(log, border);
+    tui_log_search(log, app_search(app), app->filtering);
+    tui_log_set_placeholder(log, app->show_all                     ? S("lines of every process show here as they come")
+                                 : app->rows[app->selected].header ? S("lines of its processes show here as they come")
+                                                                   : placeholder(view->status));
+    tui_log_set_cursor(log, app->attached);
 }
 
 // ---- footer, toast and overlays ----
@@ -1057,7 +914,7 @@ static void draw_footer(App *app, Rect rect)
     draw_brand(app, brand_x, rect.y);
     int end = brand_x - 2;
     int x = rect.x + 1;
-    if (app->focus == FOCUS_INPUT) {
+    if (app->attached) {
         String pill = S(" ATTACHED ");
         int width = (int)utf8_width(pill);
         screen_paint(app->canvas, (Rect) { x, rect.y, width, 1 }, theme->highlight);
@@ -1219,9 +1076,10 @@ typedef struct BoxState {
     UiBox kind;
 } BoxState;
 
+// DRAW draws each box but the list's and the log's, which hold their widget.
 static void (*const DRAW[UI_BOX_COUNT])(App *app, Rect rect) = {
-    [UI_CPU] = draw_cpu,       [UI_MEMORY] = draw_memory, [UI_NETWORK] = draw_network, [UI_PROCS] = draw_procs,
-    [UI_DETAIL] = draw_detail, [UI_LOG] = draw_log,       [UI_FOOTER] = draw_footer,   [UI_INTRO] = draw_intro,
+    [UI_CPU] = draw_cpu,       [UI_MEMORY] = draw_memory, [UI_NETWORK] = draw_network,
+    [UI_DETAIL] = draw_detail, [UI_FOOTER] = draw_footer, [UI_INTRO] = draw_intro,
 };
 
 // box_rect is where box kind goes on the screen.
@@ -1305,12 +1163,13 @@ static Element add_dialog(App *app, TuiDialogSpec spec)
 {
     Element dialog = tui_dialog_create(app->ui, spec);
     element_set_z(dialog, 1); // over the toast, as it is the later sibling
-    add(app->body, dialog);
+    add(tui_root(app->ui), dialog);
     return dialog;
 }
 
-void ui_build(App *app, bool (*dialog_event)(Element dialog, const Event *event, void *state))
+void ui_build(App *app, UiEvents events)
 {
+    Element root = tui_root(app->ui);
     for (UiBox kind = 0; kind < UI_BOX_COUNT; kind++) {
         BoxState *box = arena_push(app->arena, sizeof *box);
         *box = (BoxState) { app, kind };
@@ -1321,22 +1180,35 @@ void ui_build(App *app, bool (*dialog_event)(Element dialog, const Event *event,
                                                        .height = tui_fit(),
                                                        .z = intro ? 2 : 0,
                                                        .pass_through = intro,
-                                                       .ops = { .measure = measure_box, .paint = paint_box },
+                                                       .ops = { .measure = measure_box,
+                                                                .paint = DRAW[kind] != nullptr ? paint_box : nullptr },
                                                        .state = box,
                                                    });
-        add(app->body, app->boxes[kind]);
+        add(root, app->boxes[kind]);
     }
+    Hooks *hooks = arena_push(app->arena, sizeof *hooks);
+    *hooks = (Hooks) { app, events };
+    app->procs = tui_list_create(app->ui, (ElementSpec) { .border = BORDER_ROUNDED, .title = S("procs") },
+                                 (TuiListSpec) { .paint_row = paint_list_row,
+                                                 .paint_header = paint_list_header,
+                                                 .changed = list_selected,
+                                                 .activate = list_clicked_again,
+                                                 .state = hooks });
+    add(app->boxes[UI_PROCS], app->procs);
+    app->log = tui_log_create(app->ui, (ElementSpec) { .border = BORDER_ROUNDED }, app->ansi);
+    add(app->boxes[UI_LOG], app->log);
+
     app->toast = tui_toast_create(app->ui);
     element_set_offset(app->toast, -1, -1);
-    add(app->body, app->toast);
+    add(root, app->toast);
 
     app->help = add_dialog(app, (TuiDialogSpec) { .title = S("keys"), .width = tui_cells(58), .height = tui_fit(),
-                                                  .event = dialog_event, .state = app });
+                                                  .event = events.dialog, .state = app });
     add(tui_dialog_panel(app->help), painted(app, (int)countof(HELP_KEYS), paint_help));
 
     app->switcher = add_dialog(app, (TuiDialogSpec) { .title = S("projects"), .info = S("⏎ switch · esc"),
                                                       .width = tui_cells(72), .height = tui_fit(),
-                                                      .event = dialog_event, .state = app });
+                                                      .event = events.dialog, .state = app });
     app->switcher_list = tui_list_create(app->ui, (ElementSpec) { .height = tui_fit() },
                                          (TuiListSpec) { .paint_row = paint_daemon, .state = app });
     add(tui_dialog_panel(app->switcher), app->switcher_list);
@@ -1344,7 +1216,7 @@ void ui_build(App *app, bool (*dialog_event)(Element dialog, const Event *event,
     add(tui_dialog_panel(app->switcher), app->no_daemons);
 
     app->down = add_dialog(app, (TuiDialogSpec) { .title = S("down"), .width = tui_cells(46), .height = tui_fit(),
-                                                  .shade = 0.5, .event = dialog_event, .state = app });
+                                                  .shade = 0.5, .event = events.dialog, .state = app });
     add(tui_dialog_panel(app->down), painted(app, 3, paint_going_down));
 }
 
@@ -1368,12 +1240,16 @@ void ui_frame(App *app)
         element_set_hidden(app->boxes[kind], !box_shown(app, kind));
         element_invalidate(app->boxes[kind], WORK_LAYOUT);
     }
+    if (app->view_count > 0) {
+        update_procs(app);
+        update_log(app);
+    }
     tui_frame(app->ui, app->frame, app->screen);
 }
 
 bool ui_animating(App *app)
 {
-    if (app->going_down || app->typing_search || app->focus == FOCUS_INPUT || elapsed_ms(app, app->started_ns) < INTRO_MS ||
+    if (app->going_down || app->typing_search || app->attached || elapsed_ms(app, app->started_ns) < INTRO_MS ||
         tui_animating(app->ui)) {
         return true;
     }
