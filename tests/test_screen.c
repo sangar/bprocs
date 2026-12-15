@@ -1,8 +1,12 @@
 #include "test.h"
 
+#include <string.h>
+
 #include "tui/draw.h"
 #include "group.h"
 #include "layout.h"
+#include "mc/platform/platform.h"
+#include "mc/text/path.h"
 #include "tui/screen.h"
 #include "theme.h"
 
@@ -169,9 +173,8 @@ static void groups_show_the_proc_most_in_need_of_attention(Test *test)
 static const char THEME_FILE[] = "background: \"#1e1e2e\"\n"
                                  "surface: \"#313244\"\nborder: \"#45475a\"\nfocus: \"#89b4fa\"\n"
                                  "text: \"#cdd6f4\"\nmuted: \"#585b70\"\nfaint: \"#313244\"\n"
-                                 "highlight: \"#f6b6ab\"\nselection: \"#45475a\"\nrunning: \"#a6e3a1\"\n"
-                                 "starting: \"#f9e2af\"\nstopped: \"#585b70\"\nfailed: \"#f38ba8\"\n"
-                                 "cpu: [\"#a6e3a1\", \"#f9e2af\", \"#f38ba8\"]\n"
+                                 "highlight: \"#f6b6ab\"\nselection: \"#45475a\"\nsuccess: \"#a6e3a1\"\n"
+                                 "warning: \"#f9e2af\"\nerror: \"#f38ba8\"\n"
                                  "memory: [\"#94e2d5\", \"#89b4fa\", \"#f5c2e7\"]\n"
                                  "download: [\"#94e2d5\", \"#94e2d5\", \"#cdd6f4\"]\n"
                                  "upload: [\"#f5c2e7\", \"#f5c2e7\", \"#f38ba8\"]\n"
@@ -186,11 +189,50 @@ static void theme_files_set_every_colour(Test *test)
     Theme theme = { 0 };
     Err err = { 0 };
     test_check(test, theme_parse(test->arena, S(THEME_FILE), &theme, &err) == ERR_OK, err.msg);
-    test_check(test, rgb_equal(theme.background, (Rgb) { 0x1e, 0x1e, 0x2e }), "the background");
+    test_check(test, rgb_equal(theme.ui.background, (Rgb) { 0x1e, 0x1e, 0x2e }), "the background");
     test_check(test, rgb_equal(theme.memory.end, (Rgb) { 0xf5, 0xc2, 0xe7 }), "a gradient's end");
-    test_check(test, rgb_equal(theme.ansi[15], (Rgb) { 0xcd, 0xd6, 0xf4 }), "the last ansi colour");
-    String missing = str_trim_prefix(S(THEME_FILE), S("background: \"#1e1e2e\"\n"));
-    test_check(test, theme_parse(test->arena, missing, &theme, &err) == ERR_PARSE, "a missing colour");
+    test_check(test, rgb_equal(theme.ui.ansi[15], (Rgb) { 0xcd, 0xd6, 0xf4 }), "the last ansi colour");
+    String missing = str_replace_all(test->arena, S(THEME_FILE), S("upload:"), S("uploaded:"));
+    test_check(test, theme_parse(test->arena, missing, &theme, &err) == ERR_PARSE, "a missing gradient");
+    test_check(test, str_equal(S(err.msg), S("no upload colours")), err.msg);
+}
+
+static void themes_are_libtuis_with_gradients(Test *test)
+{
+    test_check(test, theme_count() == tui_theme_count(), "one for each of libtui's");
+    for (size_t i = 0; i < theme_count(); i++) {
+        Theme theme = theme_at(i);
+        test_check(test, strcmp(theme.name, tui_theme_name(i)) == 0, theme.name);
+        test_check(test, memcmp(&theme.ui, tui_theme_at(i), sizeof theme.ui) == 0, "libtui's colours");
+        test_check(test, !rgb_equal(theme.memory.start, (Rgb) { 0 }), "and gradients");
+    }
+}
+
+// rewrite writes text to path as changed at mtime_ns.
+static void rewrite(Test *test, String path, String text, int64_t mtime_ns)
+{
+    Err err = { 0 };
+    test_check(test, file_write_all(path, text, 0644, &err) == ERR_OK && file_set_mtime(path, mtime_ns, &err) == ERR_OK,
+               err.msg);
+}
+
+static void theme_files_are_read_again_when_rewritten(Test *test)
+{
+    String dir;
+    Err err = { 0 };
+    test_check(test, dir_create_temp(test->arena, S("bprocs-theme-"), &dir, &err) == ERR_OK, err.msg);
+    TuiThemeFile file = { .path = path_join(test->arena, dir, S("omarchy.yml")) };
+    Theme theme = theme_at(0);
+    bool reloaded;
+    rewrite(test, file.path, S(THEME_FILE), 1'000'000'000);
+    test_check(test, theme_reload(test->arena, &file, &theme, &reloaded, &err) == ERR_OK, err.msg);
+    test_check(test, reloaded && strcmp(theme.name, "omarchy") == 0, "a theme file is read, named after it");
+    test_check(test, rgb_equal(theme.memory.end, (Rgb) { 0xf5, 0xc2, 0xe7 }), "with its gradients");
+    rewrite(test, file.path, str_replace_all(test->arena, S(THEME_FILE), S("upload: ["), S("upload: [\"#000000\", ")), 2'000'000'000);
+    test_check(test, theme_reload(test->arena, &file, &theme, &reloaded, &err) == ERR_PARSE && !reloaded,
+               "a broken gradient is an error");
+    test_check(test, rgb_equal(theme.memory.end, (Rgb) { 0xf5, 0xc2, 0xe7 }), "that keeps the theme");
+    test_check(test, dir_remove_all(dir, &err) == ERR_OK, err.msg);
 }
 
 const TestCase SCREEN_TESTS[] = {
@@ -203,5 +245,7 @@ const TestCase SCREEN_TESTS[] = {
     { "groups_list_an_apps_procs_under_a_header", groups_list_an_apps_procs_under_a_header },
     { "groups_show_the_proc_most_in_need_of_attention", groups_show_the_proc_most_in_need_of_attention },
     { "theme_files_set_every_colour", theme_files_set_every_colour },
+    { "themes_are_libtuis_with_gradients", themes_are_libtuis_with_gradients },
+    { "theme_files_are_read_again_when_rewritten", theme_files_are_read_again_when_rewritten },
     { nullptr, nullptr },
 };

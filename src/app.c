@@ -169,6 +169,12 @@ static bool take_dialog_event(Element dialog, const Event *event, void *state);
 static void take_selected(Element list, size_t row, void *state);
 static void take_clicked_again(Element list, size_t row, void *state);
 
+// show_theme draws in the theme at theme_index, or in the theme file's.
+static void show_theme(App *app)
+{
+    app->theme = app->theme_index == theme_count() ? app->file_theme : theme_at(app->theme_index);
+}
+
 App *app_create(Client *client, size_t theme_index, String theme_path, ColorDepth color_depth,
                 const UserConfig *user_config)
 {
@@ -186,16 +192,15 @@ App *app_create_detached(const ClientInfo *info, size_t theme_index, String them
     app->frame = arena_create(0);
     app->views_arena = arena_create(0);
     app->theme_index = theme_index;
-    app->theme_path = str_copy(arena, theme_path);
+    app->theme_file.path = str_copy(arena, theme_path);
     if (theme_index == theme_count()) {
-        FileInfo theme_file = { 0 };
+        bool read = false;
         Err err = { 0 };
-        if (file_info_follow(theme_path, &theme_file, &err) != ERR_OK ||
-            theme_load(arena, theme_path, &app->file_theme, &err) != ERR_OK) {
+        if (theme_reload(arena, &app->theme_file, &app->file_theme, &read, &err) != ERR_OK || !read) {
             app->theme_index = 0;
         }
-        app->theme_mtime_ns = theme_file.mtime_ns;
     }
+    show_theme(app);
     app->user_config_path = str_copy(arena, user_config->path);
     app->shown_boxes = user_config->boxes;
     app->color_depth = color_depth;
@@ -879,21 +884,22 @@ static void notice_config_change(App *app)
 
 // notice_theme_change reads the theme file again when it has changed, as
 // Omarchy changes it when the system's theme changes.
-static void notice_theme_change(App *app)
+// follow_theme_file reads the theme file again when something, such as
+// Omarchy changing its theme, has rewritten it.
+static void follow_theme_file(App *app)
 {
-    FileInfo info = { 0 };
-    if (app->theme_path.len == 0 || file_info_follow(app->theme_path, &info, nullptr) != ERR_OK ||
-        info.mtime_ns == app->theme_mtime_ns) {
+    if (app->theme_file.path.len == 0) {
         return;
     }
-    app->theme_mtime_ns = info.mtime_ns;
-    Theme theme;
+    bool reloaded;
     Err err = { 0 };
-    if (theme_load(app->arena, app->theme_path, &theme, &err) != ERR_OK) {
+    if (theme_reload(app->arena, &app->theme_file, &app->file_theme, &reloaded, &err) != ERR_OK) {
         toast(app, "%s", err.msg);
         return;
     }
-    app->file_theme = theme;
+    if (reloaded) {
+        show_theme(app);
+    }
 }
 
 // ---- the project switcher ----
@@ -1002,13 +1008,14 @@ static void toggle_box(App *app, LayoutBox box, const char *name)
 
 const Theme *app_theme(const App *app)
 {
-    return app->theme_index == theme_count() ? &app->file_theme : theme_at(app->theme_index);
+    return &app->theme;
 }
 
 static void next_theme(App *app)
 {
-    app->theme_index = (app->theme_index + 1) % (theme_count() + (app->theme_path.len > 0));
-    toast(app, "theme · %s", app_theme(app)->name);
+    app->theme_index = (app->theme_index + 1) % (theme_count() + (app->theme_file.path.len > 0));
+    show_theme(app);
+    toast(app, "theme · %s", app->theme.name);
 }
 
 // ---- input ----
@@ -1393,7 +1400,7 @@ static void step(App *app)
     if (app->now_ns >= app->next_sample_ns) {
         system_stats_sample(&app->system, app->frame, app->now_ns);
         notice_config_change(app);
-        notice_theme_change(app);
+        follow_theme_file(app);
         app->dirty = true;
         app->next_sample_ns += ms(SAMPLE_MS);
         if (app->next_sample_ns <= app->now_ns) {

@@ -249,12 +249,10 @@ muted: "#565f89"
 faint: "#292e42"               # the empty part of meters
 highlight: "#ff9e64"           # key names in hints
 selection: "#2e3c64"
-running: "#9ece6a"
-starting: "#e0af68"
-stopped: "#565f89"
-failed: "#f7768e"
-cpu: ["#9ece6a", "#e0af68", "#f7768e"]       # gradients run from low to high
-memory: ["#7dcfff", "#7aa2f7", "#bb9af7"]
+success: "#9ece6a"             # running, and low cpu
+warning: "#e0af68"             # starting
+error: "#f7768e"               # failed, and high cpu
+memory: ["#7dcfff", "#7aa2f7", "#bb9af7"]    # gradients run from low to high
 download: ["#1abc9c", "#73daca", "#b4f9f8"]
 upload: ["#9d7cd8", "#bb9af7", "#ff007c"]
 accents: ["#7aa2f7", "#bb9af7", "#7dcfff", "#9ece6a",   # process names, in turn
@@ -264,6 +262,8 @@ ansi: ["#15161e", "#f7768e", "#9ece6a", "#e0af68",      # what the procs' 16 col
        "#414868", "#ff899d", "#b9f27c", "#ff9e64",
        "#8db0ff", "#c7a9ff", "#a4daff", "#c0caf5"]
 ```
+
+Theme files made before bprocs drew with libtui name `running`, `starting` and `failed`, and have `stopped` and `cpu`. Rename the three `success`, `warning` and `error` and drop the other two, or run `bprocs setup omarchy` again for the Omarchy template.
 
 ### Omarchy
 
