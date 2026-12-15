@@ -1186,13 +1186,6 @@ static bool box_shown(const App *app, UiBox kind)
     return true;
 }
 
-static TuiSize measure_box(const void *state)
-{
-    const BoxState *box = state;
-    Rect rect = box_rect(box->app, box->kind);
-    return (TuiSize) { rect.width, rect.height };
-}
-
 static void paint_box(Canvas *canvas, const void *state)
 {
     const BoxState *box = state;
@@ -1233,33 +1226,26 @@ void ui_build(App *app, UiEvents events)
         *box = (BoxState) { app, kind };
         bool intro = kind == UI_INTRO;
         app->boxes[kind] = element_create(app->ui, (ElementSpec) {
-                                                       .position = TUI_ABSOLUTE,
-                                                       .width = tui_fit(),
-                                                       .height = tui_fit(),
                                                        .z = intro ? 2 : 0,
                                                        .pass_through = intro,
-                                                       .ops = { .measure = measure_box,
-                                                                .paint = DRAW[kind] != nullptr ? paint_box : nullptr },
+                                                       .ops = { .paint = DRAW[kind] != nullptr ? paint_box : nullptr },
                                                        .state = box,
                                                    });
         add(root, app->boxes[kind]);
     }
     Hooks *hooks = arena_push(app->arena, sizeof *hooks);
     *hooks = (Hooks) { app, events };
-    // The widgets are absolute, so that the boxes keep their own size
-    // whatever the widgets would like to be.
-    app->procs = tui_list_create(app->ui,
-                                 (ElementSpec) { .position = TUI_ABSOLUTE, .border = BORDER_ROUNDED, .title = S("procs") },
+    app->procs = tui_list_create(app->ui, (ElementSpec) { .border = BORDER_ROUNDED, .title = S("procs") },
                                  (TuiListSpec) { .paint_row = paint_list_row,
                                                  .paint_header = paint_list_header,
                                                  .changed = list_selected,
                                                  .activate = list_clicked_again,
                                                  .state = hooks });
     add(app->boxes[UI_PROCS], app->procs);
-    app->log = tui_log_create(app->ui, (ElementSpec) { .position = TUI_ABSOLUTE, .border = BORDER_ROUNDED });
+    app->log = tui_log_create(app->ui, (ElementSpec) { .border = BORDER_ROUNDED });
     add(app->boxes[UI_LOG], app->log);
 
-    Element footer = element_create(app->ui, (ElementSpec) { .flow = FLOW_ROW, .position = TUI_ABSOLUTE });
+    Element footer = element_create(app->ui, (ElementSpec) { .flow = FLOW_ROW });
     add(app->boxes[UI_FOOTER], footer);
     add(footer, element_create(app->ui, (ElementSpec) { .width = tui_fit(),
                                                         .ops = { .measure = measure_lead, .paint = paint_lead },
@@ -1306,10 +1292,8 @@ void ui_frame(App *app)
     const Theme *theme = current_theme(app);
     tui_set_theme(app->ui, &theme->ui);
     for (UiBox kind = 0; kind < UI_BOX_COUNT; kind++) {
-        Rect rect = box_rect(app, kind);
-        element_set_offset(app->boxes[kind], rect.x, rect.y);
+        element_set_frame(app->boxes[kind], box_rect(app, kind));
         element_set_hidden(app->boxes[kind], !box_shown(app, kind));
-        element_invalidate(app->boxes[kind], WORK_LAYOUT);
     }
     if (app->view_count == 0) {
         update_footer(app);
