@@ -29,7 +29,7 @@ It reads a `bprocs.yml`, and a `Procfile` works as it does with foreman.
 brew install sangar/bprocs/bprocs
 ```
 
-Or build it from source, which needs only a C compiler:
+Or build it from source, which needs a C compiler, and `curl` and the network to fetch libmc the first time:
 
 ```sh
 cc tools/build.c -o nob     # once
@@ -278,7 +278,7 @@ ansi: ["#15161e", "#f7768e", "#9ece6a", "#e0af68",      # what the procs' 16 col
 | Platforms | macOS aarch64, Linux x86_64, Linux aarch64 |
 | Cross builds | `./nob cross` with [zig](https://ziglang.org) 0.15.2 |
 | Profile | Modern C Level 2 |
-| Dependencies | [libmc](https://github.com/sangar/libmc), vendored in `deps/libmc` and pinned in `deps.lock` |
+| Dependencies | [libmc](https://github.com/sangar/libmc), pinned in `deps.lock` and fetched by the build into `deps/libmc`, where its own build program builds it |
 
 Windows is not supported: it has no pseudo-terminals of the POSIX kind, and libmc has no Windows platform layer.
 
@@ -292,6 +292,7 @@ Windows is not supported: it has no pseudo-terminals of the POSIX kind, and libm
 | `./nob install` | optimised build, installed as `$PREFIX/bin/bprocs`; `PREFIX` defaults to `~/.local`, and `DESTDIR` stages it for packaging |
 | `./nob uninstall` | removes what `./nob install` placed |
 | `./nob clean` | removes `out/` |
+| `./nob hash DIR` | prints the `deps.lock` hash of a directory |
 
 ## Layout
 
