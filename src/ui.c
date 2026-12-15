@@ -5,16 +5,17 @@
 
 #include "mc/term/ansi.h"
 #include "tui/canvas.h"
+#include "tui/dialog.h"
 #include "tui/draw.h"
 #include "tui/element.h"
+#include "tui/input.h"
+#include "tui/list.h"
+#include "tui/toast.h"
 #include "mc/text/unicode.h"
 #include "mc/text/utf8.h"
 #include "format.h"
 
 static const float INTRO_MS = 700.0f;
-static const float TOAST_MS = 2600.0f;
-static const float TOAST_FADE_IN_MS = 150.0f;
-static const float TOAST_FADE_OUT_MS = 400.0f;
 static const float FLASH_MS = 1500.0f;
 
 enum {
@@ -1101,144 +1102,110 @@ static void draw_footer(App *app, Rect rect)
     }
 }
 
-static void draw_toast(App *app)
-{
-    float age = elapsed_ms(app, app->toast_ns);
-    if (app->toast_len == 0 || age > TOAST_MS) {
-        return;
-    }
-    const Theme *theme = current_theme(app);
-    float fade_in = age / TOAST_FADE_IN_MS;
-    float fade_out = (TOAST_MS - age) / TOAST_FADE_OUT_MS;
-    float alpha = ease_out(fminf(fminf(fade_in, fade_out), 1.0f));
-    String text = { app->toast, app->toast_len };
-    int width = (int)utf8_width(text) + 4;
-    int screen_w = screen_width(app->canvas);
-    width = width > screen_w - 2 ? screen_w - 2 : width;
-    Rect rect = { screen_w - width - 1, app->layout.footer.y - 3, width, 3 };
-    Rgb background = rgb_mix(theme->background, theme->surface, alpha);
-    screen_paint(app->canvas, rect, background);
-    Rgb border = rgb_mix(theme->background, theme->focus, alpha);
-    draw_panel(app->canvas, rect, (Panel) { .border = rgb_mix(background, border, 0.6f), .glow = border });
-    screen_text(app->canvas, rect.x + 2, rect.y + 1, width - 4, text,
-                rgb_mix(theme->background, theme->text, alpha), 0);
-}
+// ---- dialogs ----
 
-static Rect centered(App *app, int width, int height)
-{
-    int screen_w = screen_width(app->canvas);
-    int screen_h = screen_height(app->canvas);
-    width = width > screen_w ? screen_w : width;
-    height = height > screen_h ? screen_h : height;
-    return (Rect) { (screen_w - width) / 2, (screen_h - height) / 2, width, height };
-}
+static const struct {
+    const char *keys;
+    const char *what;
+} HELP_KEYS[] = {
+    { "↑ ↓  j k", "select a process, or scroll the log" },
+    { "enter  i", "attach: type into the process" },
+    { "h l  ← →", "hide or show an app's processes; enter too" },
+    { "ctrl-a", "detach again" },
+    { "tab", "move between the list and the log" },
+    { "s  x  r", "start, stop, restart" },
+    { "K", "kill at once (SIGKILL)" },
+    { "S  X", "start all, stop all" },
+    { "D", "down: stop everything, then quit" },
+    { "pgup pgdn", "scroll the log a page" },
+    { "g  G", "oldest output, newest output" },
+    { "f  c", "follow on or off, clear the log" },
+    { "/  n N", "search the log, next older, next newer" },
+    { "&", "show only the lines found, or all again" },
+    { "a", "the log of every process together" },
+    { "o", "open http://localhost:port" },
+    { "p", "switch to another running project" },
+    { "R", "reload the config" },
+    { "1 2 3 4", "hide or show cpu, mem, net, details" },
+    { "t", "next colour theme" },
+    { "q", "quit, leaving everything running" },
+    { "mouse", "click to select, wheel to scroll" },
+};
 
-static void draw_help(App *app)
+static void paint_help(Canvas *canvas, const void *state)
 {
-    static const struct {
-        const char *keys;
-        const char *what;
-    } KEYS[] = {
-        { "↑ ↓  j k", "select a process, or scroll the log" },
-        { "enter  i", "attach: type into the process" },
-        { "h l  ← →", "hide or show an app's processes; enter too" },
-        { "ctrl-a", "detach again" },
-        { "tab", "move between the list and the log" },
-        { "s  x  r", "start, stop, restart" },
-        { "K", "kill at once (SIGKILL)" },
-        { "S  X", "start all, stop all" },
-        { "D", "down: stop everything, then quit" },
-        { "pgup pgdn", "scroll the log a page" },
-        { "g  G", "oldest output, newest output" },
-        { "f  c", "follow on or off, clear the log" },
-        { "/  n N", "search the log, next older, next newer" },
-        { "&", "show only the lines found, or all again" },
-        { "a", "the log of every process together" },
-        { "o", "open http://localhost:port" },
-        { "p", "switch to another running project" },
-        { "R", "reload the config" },
-        { "1 2 3 4", "hide or show cpu, mem, net, details" },
-        { "t", "next colour theme" },
-        { "q", "quit, leaving everything running" },
-        { "mouse", "click to select, wheel to scroll" },
-    };
-    const Theme *theme = current_theme(app);
-    Rect all = { 0, 0, screen_width(app->canvas), screen_height(app->canvas) };
-    screen_shade(app->canvas, all, 0.35f);
-    Rect rect = centered(app, 58, (int)countof(KEYS) + 4);
-    screen_paint(app->canvas, rect, theme->surface);
-    draw_panel(app->canvas, rect,
-             panel_style(app, S("keys"), theme->text, S(current_theme(app)->name), theme->muted, true));
-    for (size_t i = 0; i < countof(KEYS); i++) {
-        int y = rect.y + 2 + (int)i;
-        screen_text(app->canvas, rect.x + 3, y, 12, S(KEYS[i].keys), theme->highlight, ATTR_BOLD);
-        screen_text(app->canvas, rect.x + 16, y, rect.width - 19, S(KEYS[i].what), theme->text, 0);
+    const Theme *theme = current_theme(state);
+    Screen *screen = canvas_screen(canvas);
+    int width = canvas_size(canvas).width;
+    for (size_t i = 0; i < countof(HELP_KEYS); i++) {
+        screen_text(screen, 1, (int)i, 12, S(HELP_KEYS[i].keys), theme->highlight, ATTR_BOLD);
+        screen_text(screen, 14, (int)i, width - 15, S(HELP_KEYS[i].what), theme->text, 0);
     }
 }
 
-static void draw_switcher(App *app)
+static void paint_daemon(Canvas *canvas, size_t row, bool selected, const void *state)
 {
+    const App *app = state;
     const Theme *theme = current_theme(app);
-    Rect all = { 0, 0, screen_width(app->canvas), screen_height(app->canvas) };
-    screen_shade(app->canvas, all, 0.35f);
-    int rows = app->daemon_count > 0 ? (int)app->daemon_count : 1;
-    Rect rect = centered(app, 72, rows + 4);
-    screen_paint(app->canvas, rect, theme->surface);
-    draw_panel(app->canvas, rect, panel_style(app, S("projects"), theme->text, S("⏎ switch · esc"), theme->muted, true));
-    if (app->daemon_count == 0) {
-        screen_text(app->canvas, rect.x + 3, rect.y + 2, rect.width - 6, S("no daemon runs"), theme->muted, ATTR_ITALIC);
-        return;
-    }
-    for (size_t i = 0; i < app->daemon_count; i++) {
-        const Daemon *daemon = &app->daemons[i];
-        int y = rect.y + 2 + (int)i;
-        bool selected = i == app->daemon_selected;
-        if (selected) {
-            screen_paint(app->canvas, (Rect) { rect.x + 1, y, rect.width - 2, 1 }, theme->selection);
-            screen_glyph(app->canvas, rect.x + 1, y, GLYPH_SELECTED, theme->focus, 0);
-        }
-        String count = str_format(app->frame, "%zu/%zu up", daemon->running, daemon->total);
-        int right = draw_text_right(app->canvas, rect.x + rect.width - 3, y, count, theme->muted, 0);
-        bool current = str_equal(daemon->config_path, app->config_path);
-        screen_text(app->canvas, rect.x + 3, y, right - rect.x - 5, daemon->config_path,
-                    current ? theme->highlight : theme->text, selected ? ATTR_BOLD : 0);
-    }
+    const Daemon *daemon = &app->daemons[row];
+    Screen *screen = canvas_screen(canvas);
+    String count = str_format(app->frame, "%zu/%zu up", daemon->running, daemon->total);
+    int right = draw_text_right(screen, canvas_size(canvas).width - 1, 0, count, theme->muted, 0);
+    bool current = str_equal(daemon->config_path, app->config_path);
+    screen_text(screen, 2, 0, right - 4, daemon->config_path, current ? theme->highlight : theme->text,
+                selected ? ATTR_BOLD : 0);
 }
 
-static void draw_going_down(App *app)
+static void paint_no_daemons(Canvas *canvas, const void *state)
 {
+    screen_text(canvas_screen(canvas), 1, 0, canvas_size(canvas).width - 2, S("no daemon runs"),
+                current_theme(state)->muted, ATTR_ITALIC);
+}
+
+static void paint_going_down(Canvas *canvas, const void *state)
+{
+    const App *app = state;
     const Theme *theme = current_theme(app);
+    Screen *screen = canvas_screen(canvas);
+    int width = canvas_size(canvas).width;
     size_t left = 0;
     for (size_t i = 0; i < app->view_count; i++) {
         left += proc_state_active(app->views[i].status.state);
     }
-    Rect all = { 0, 0, screen_width(app->canvas), screen_height(app->canvas) };
-    screen_shade(app->canvas, all, 0.5f);
-    Rect rect = centered(app, 46, 6);
-    screen_paint(app->canvas, rect, theme->surface);
-    draw_panel(app->canvas, rect, panel_style(app, S("down"), theme->text, S(""), theme->muted, true));
     String text = str_format(app->frame, "stopping %zu of %zu processes", left, app->down_total);
-    screen_glyph(app->canvas, rect.x + 3, rect.y + 2, spinner_glyph(app->now_ns), theme->starting, 0);
-    screen_text(app->canvas, rect.x + 5, rect.y + 2, rect.width - 8, text, theme->text, 0);
+    screen_glyph(screen, 1, 0, spinner_glyph(app->now_ns), theme->starting, 0);
+    screen_text(screen, 3, 0, width - 4, text, theme->text, 0);
     float done = app->down_total > 0 ? 1.0f - (float)left / (float)app->down_total : 1.0f;
-    draw_meter(app->canvas, rect.x + 3, rect.y + 3, rect.width - 6, done, theme->cpu, theme->faint, (MeterGlyphs) { 0 });
-    screen_text(app->canvas, rect.x + 3, rect.y + 4, rect.width - 6, S("D again kills them · q leaves"), theme->muted,
-                ATTR_ITALIC);
+    draw_meter(screen, 1, 1, width - 2, done, theme->cpu, theme->faint, (MeterGlyphs) { 0 });
+    screen_text(screen, 1, 2, width - 2, S("D again kills them · q leaves"), theme->muted, ATTR_ITALIC);
 }
 
-// draw_overlays draws what shows over the boxes, and the intro fading in.
-static void draw_overlays(App *app, Rect rect)
+void ui_show_help(App *app)
 {
-    draw_toast(app);
-    if (app->show_help) {
-        draw_help(app);
-    }
-    if (app->switching) {
-        draw_switcher(app);
-    }
-    if (app->going_down) {
-        draw_going_down(app);
-    }
+    element_set_info(tui_dialog_panel(app->help), S(current_theme(app)->name), (TuiColor) { 0 });
+    Error presented = tui_present(app->help, nullptr);
+    assert(presented == ERR_OK);
+}
+
+void ui_show_switcher(App *app, size_t current)
+{
+    tui_list_set_count(app->switcher_list, app->daemon_count);
+    tui_list_select(app->switcher_list, current);
+    element_set_hidden(app->switcher_list, app->daemon_count == 0);
+    element_set_hidden(app->no_daemons, app->daemon_count > 0);
+    Error presented = tui_present(app->switcher, nullptr);
+    assert(presented == ERR_OK);
+}
+
+void ui_show_down(App *app)
+{
+    tui_dismiss(app->ui);
+    Error presented = tui_present(app->down, nullptr);
+    assert(presented == ERR_OK);
+}
+
+static void draw_intro(App *app, Rect rect)
+{
     float intro = elapsed_ms(app, app->started_ns) / INTRO_MS;
     if (intro < 1.0f) {
         screen_shade(app->canvas, rect, 0.1f + 0.9f * ease_out(intro));
@@ -1254,7 +1221,7 @@ typedef struct BoxState {
 
 static void (*const DRAW[UI_BOX_COUNT])(App *app, Rect rect) = {
     [UI_CPU] = draw_cpu,       [UI_MEMORY] = draw_memory, [UI_NETWORK] = draw_network, [UI_PROCS] = draw_procs,
-    [UI_DETAIL] = draw_detail, [UI_LOG] = draw_log,       [UI_FOOTER] = draw_footer,   [UI_OVERLAY] = draw_overlays,
+    [UI_DETAIL] = draw_detail, [UI_LOG] = draw_log,       [UI_FOOTER] = draw_footer,   [UI_INTRO] = draw_intro,
 };
 
 // box_rect is where box kind goes on the screen.
@@ -1276,7 +1243,7 @@ static Rect box_rect(const App *app, UiBox kind)
         return layout->log;
     case UI_FOOTER:
         return layout->footer;
-    case UI_OVERLAY:
+    case UI_INTRO:
     case UI_BOX_COUNT:
         break;
     }
@@ -1299,7 +1266,7 @@ static bool box_shown(const App *app, UiBox kind)
     case UI_DETAIL:
         return app->view_count > 0 && layout->show_detail;
     case UI_FOOTER:
-    case UI_OVERLAY:
+    case UI_INTRO:
     case UI_BOX_COUNT:
         break;
     }
@@ -1322,24 +1289,63 @@ static void paint_box(Canvas *canvas, const void *state)
     DRAW[box->kind](app, (Rect) { 0, 0, size.width, size.height });
 }
 
-void ui_build(App *app)
+static void add(Element parent, Element child)
+{
+    Error added = element_add(parent, child, nullptr);
+    assert(added == ERR_OK);
+}
+
+// painted is an element of rows rows that paint draws, given the app.
+static Element painted(App *app, int rows, void (*paint)(Canvas *canvas, const void *state))
+{
+    return element_create(app->ui, (ElementSpec) { .height = tui_cells(rows), .ops = { .paint = paint }, .state = app });
+}
+
+static Element add_dialog(App *app, TuiDialogSpec spec)
+{
+    Element dialog = tui_dialog_create(app->ui, spec);
+    element_set_z(dialog, 1); // over the toast, as it is the later sibling
+    add(app->body, dialog);
+    return dialog;
+}
+
+void ui_build(App *app, bool (*dialog_event)(Element dialog, const Event *event, void *state))
 {
     for (UiBox kind = 0; kind < UI_BOX_COUNT; kind++) {
         BoxState *box = arena_push(app->arena, sizeof *box);
         *box = (BoxState) { app, kind };
-        bool over = kind == UI_OVERLAY;
+        bool intro = kind == UI_INTRO;
         app->boxes[kind] = element_create(app->ui, (ElementSpec) {
                                                        .position = TUI_ABSOLUTE,
                                                        .width = tui_fit(),
                                                        .height = tui_fit(),
-                                                       .z = over,
-                                                       .pass_through = over,
+                                                       .z = intro ? 2 : 0,
+                                                       .pass_through = intro,
                                                        .ops = { .measure = measure_box, .paint = paint_box },
                                                        .state = box,
                                                    });
-        Error added = element_add(app->body, app->boxes[kind], nullptr);
-        assert(added == ERR_OK);
+        add(app->body, app->boxes[kind]);
     }
+    app->toast = tui_toast_create(app->ui);
+    element_set_offset(app->toast, -1, -1);
+    add(app->body, app->toast);
+
+    app->help = add_dialog(app, (TuiDialogSpec) { .title = S("keys"), .width = tui_cells(58), .height = tui_fit(),
+                                                  .event = dialog_event, .state = app });
+    add(tui_dialog_panel(app->help), painted(app, (int)countof(HELP_KEYS), paint_help));
+
+    app->switcher = add_dialog(app, (TuiDialogSpec) { .title = S("projects"), .info = S("⏎ switch · esc"),
+                                                      .width = tui_cells(72), .height = tui_fit(),
+                                                      .event = dialog_event, .state = app });
+    app->switcher_list = tui_list_create(app->ui, (ElementSpec) { .height = tui_fit() },
+                                         (TuiListSpec) { .paint_row = paint_daemon, .state = app });
+    add(tui_dialog_panel(app->switcher), app->switcher_list);
+    app->no_daemons = painted(app, 1, paint_no_daemons);
+    add(tui_dialog_panel(app->switcher), app->no_daemons);
+
+    app->down = add_dialog(app, (TuiDialogSpec) { .title = S("down"), .width = tui_cells(46), .height = tui_fit(),
+                                                  .shade = 0.5, .event = dialog_event, .state = app });
+    add(tui_dialog_panel(app->down), painted(app, 3, paint_going_down));
 }
 
 void ui_frame(App *app)
@@ -1368,7 +1374,7 @@ void ui_frame(App *app)
 bool ui_animating(App *app)
 {
     if (app->going_down || app->typing_search || app->focus == FOCUS_INPUT || elapsed_ms(app, app->started_ns) < INTRO_MS ||
-        (app->toast_len > 0 && elapsed_ms(app, app->toast_ns) < TOAST_MS)) {
+        tui_animating(app->ui)) {
         return true;
     }
     for (size_t i = 0; i < app->view_count; i++) {

@@ -9,6 +9,8 @@
 #include "protocol.h"
 #include "tui/element.h"
 #include "tui/input.h"
+#include "tui/list.h"
+#include "tui/toast.h"
 #include "ui.h"
 
 enum {
@@ -169,6 +171,7 @@ static void build_views(App *app)
 }
 
 static bool take_event(Element body, const Event *event, void *state);
+static bool take_dialog_event(Element dialog, const Event *event, void *state);
 
 App *app_create(Client *client, size_t theme_index, String theme_path, ColorDepth color_depth,
                 const UserConfig *user_config)
@@ -206,7 +209,7 @@ App *app_create(Client *client, size_t theme_index, String theme_path, ColorDept
     app->body = element_create(app->ui, (ElementSpec) { .focusable = true, .ops = { .event = take_event }, .state = app });
     Error added = element_add(tui_root(app->ui), app->body, nullptr);
     assert(added == ERR_OK);
-    ui_build(app);
+    ui_build(app, take_dialog_event);
     Error focused = element_focus(app->body, nullptr);
     assert(focused == ERR_OK);
     return app;
@@ -240,9 +243,7 @@ static void write_out(App *app, String text)
     va_start(args, format);
     String text = str_format_va(app->frame, format, args);
     va_end(args);
-    app->toast_len = min_size(text.len, TOAST_LIMIT);
-    memcpy(app->toast, text.data, app->toast_len);
-    app->toast_ns = app->now_ns;
+    tui_toast_show(app->toast, text);
 }
 
 static String selected_name(App *app)
@@ -729,10 +730,9 @@ static void down(App *app)
         return;
     }
     app->going_down = true;
-    app->down_started_ns = app->now_ns;
     app->down_total = count_active(app);
     app->focus = FOCUS_PROCS;
-    app->show_help = false;
+    ui_show_down(app);
 }
 
 // jump_to_match scrolls the log to the next line holding the search, older or newer.
@@ -906,7 +906,7 @@ static void open_switcher(App *app)
     }
     app->daemons = arena_push(arena, arena_size_mul(names.count + 1, sizeof *app->daemons));
     app->daemon_count = 0;
-    app->daemon_selected = 0;
+    size_t current = 0;
     for (size_t i = 0; i < names.count; i++) {
         Client *client;
         if (!str_ends_with(names.items[i], S(".sock")) ||
@@ -926,20 +926,21 @@ static void open_switcher(App *app)
             }
         }
         if (str_equal(daemon->config_path, app->config_path)) {
-            app->daemon_selected = app->daemon_count - 1;
+            current = app->daemon_count - 1;
         }
         client_close(client);
     }
-    app->switching = true;
+    ui_show_switcher(app, current);
 }
 
 static void switch_project(App *app)
 {
-    app->switching = false;
-    if (app->daemon_selected >= app->daemon_count) {
+    tui_dismiss(app->ui);
+    size_t selected = tui_list_selected(app->switcher_list);
+    if (selected >= app->daemon_count) {
         return;
     }
-    String path = app->daemons[app->daemon_selected].config_path;
+    String path = app->daemons[selected].config_path;
     if (str_equal(path, app->config_path) && app->client != nullptr) {
         return;
     }
@@ -968,17 +969,19 @@ static void switch_project(App *app)
     toast(app, "⇄ %.*s", (int)app->config_path.len, app->config_path.data);
 }
 
-static void take_switcher_key(App *app, Event event)
+// take_switcher_key takes the keys the switcher's list leaves: its list
+// moves the selection.
+static bool take_switcher_key(App *app, Event event)
 {
-    if (event.key == KEY_UP || (event.key == KEY_CHAR && event.codepoint == 'k')) {
-        app->daemon_selected -= app->daemon_selected > 0;
-    } else if (event.key == KEY_DOWN || (event.key == KEY_CHAR && event.codepoint == 'j')) {
-        app->daemon_selected += app->daemon_selected + 1 < app->daemon_count;
-    } else if (event.key == KEY_ENTER) {
+    if (event.key == KEY_ENTER) {
         switch_project(app);
-    } else if (event.key == KEY_ESCAPE || (event.key == KEY_CHAR && (event.codepoint == 'p' || event.codepoint == 'q'))) {
-        app->switching = false;
+        return true;
     }
+    if (event.key == KEY_CHAR && (event.codepoint == 'p' || event.codepoint == 'q')) {
+        tui_dismiss(app->ui);
+        return true;
+    }
+    return false;
 }
 
 static void toggle_box(App *app, LayoutBox box, const char *name)
@@ -1022,7 +1025,7 @@ static void handle_char(App *app, uint32_t c)
         }
         return;
     case '?':
-        app->show_help = true;
+        ui_show_help(app);
         return;
     case 'j':
         app->focus == FOCUS_LOG ? scroll_log(app, 1) : move_selection(app, 1);
@@ -1218,24 +1221,37 @@ static void handle_mouse(App *app, Event event)
     }
 }
 
+// take_down_key takes every event while going down: D again kills what is
+// left, q or ctrl-c leaves.
+static void take_down_key(App *app, Event event)
+{
+    if (event.key == KEY_CHAR && !event.ctrl && event.codepoint == 'D') {
+        down(app);
+    } else if (event.key == KEY_CHAR && (event.codepoint == 'q' || (event.ctrl && event.codepoint == 'c'))) {
+        app->done = true;
+    }
+}
+
+// take_dialog_event hands the app the events of the dialog that shows, before the dialog's own.
+static bool take_dialog_event(Element dialog, const Event *event, void *state)
+{
+    App *app = state;
+    if (element_equal(dialog, app->down)) {
+        take_down_key(app, *event);
+        return true;
+    }
+    if (event->key == KEY_MOUSE) {
+        return false;
+    }
+    if (element_equal(dialog, app->help)) {
+        tui_dismiss(app->ui);
+        return true;
+    }
+    return take_switcher_key(app, *event);
+}
+
 static void handle_event(App *app, Event event)
 {
-    if (app->going_down) {
-        if (event.key == KEY_CHAR && !event.ctrl && event.codepoint == 'D') {
-            down(app);
-        } else if (event.key == KEY_CHAR && (event.codepoint == 'q' || (event.ctrl && event.codepoint == 'c'))) {
-            app->done = true;
-        }
-        return;
-    }
-    if (app->show_help && event.key != KEY_MOUSE) {
-        app->show_help = false;
-        return;
-    }
-    if (app->switching && event.key != KEY_MOUSE) {
-        take_switcher_key(app, event);
-        return;
-    }
     if (app->typing_search && event.key != KEY_MOUSE) {
         take_search_key(app, event);
         return;
@@ -1283,6 +1299,13 @@ static void read_input(App *app)
 }
 
 // ---- the loop ----
+
+// set_now reads the clock for the app and for the tree's animations.
+static void set_now(App *app)
+{
+    app->now_ns = clock_monotonic_ns();
+    tui_set_time(app->ui, app->now_ns / NS_PER_MILLISECOND);
+}
 
 static void tick(App *app)
 {
@@ -1365,10 +1388,10 @@ static bool frame_due(App *app)
 
 static void step(App *app)
 {
-    app->now_ns = clock_monotonic_ns();
+    set_now(app);
     TerminalReady ready = terminal_wait(app->terminal, wait_ms(app));
     arena_reset(app->frame);
-    app->now_ns = clock_monotonic_ns();
+    set_now(app);
     if (ready.resized) {
         resize(app);
     }
@@ -1412,7 +1435,7 @@ Error app_run(App *app, Err *err)
     }
     write_out(app, S(ENTER_SCREEN));
     app->screen = screen_create(app->color_depth);
-    app->now_ns = clock_monotonic_ns();
+    set_now(app);
     app->started_ns = app->now_ns;
     app->next_sample_ns = app->now_ns;
     Error listening = subscribe(app, err);

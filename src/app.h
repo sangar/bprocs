@@ -36,7 +36,7 @@ typedef struct ProcView {
     uint64_t merged; // the first of its lines not yet in the merged log
 } ProcView;
 
-enum { TOAST_LIMIT = 160, SEARCH_LIMIT = 120 };
+enum { SEARCH_LIMIT = 120 };
 
 // UiBox is a part of the screen ui.c draws, each an element of the tree.
 typedef enum UiBox {
@@ -47,7 +47,7 @@ typedef enum UiBox {
     UI_DETAIL,
     UI_LOG,
     UI_FOOTER,
-    UI_OVERLAY, // the toast and what shows over everything
+    UI_INTRO, // the intro fading in, over everything
     UI_BOX_COUNT,
 } UiBox;
 
@@ -92,6 +92,12 @@ typedef struct App {
     Tui *ui;
     Element body; // takes every key and pointer event
     Element boxes[UI_BOX_COUNT];
+    Element toast;
+    Element help;     // a dialog
+    Element switcher; // a dialog of switcher_list, or of no_daemons when that is empty
+    Element switcher_list;
+    Element no_daemons;
+    Element down;     // the dialog of going down
     Screen *canvas; // what ui.c draws on: the screen of the box painting, from its top-left
     ColorDepth color_depth;
     Layout layout;
@@ -105,9 +111,7 @@ typedef struct App {
     int64_t next_sample_ns;
     int64_t last_frame_ns;
     bool dirty;
-    bool show_help;
     bool going_down; // asked the daemon to stop everything; quits when it has
-    int64_t down_started_ns;
     size_t down_total;
     bool daemon_gone;
     bool done;
@@ -119,18 +123,12 @@ typedef struct App {
     bool filtering;
 
     // The project switcher lists the daemons running on this machine.
-    bool switching;
     Arena *daemons_arena;
     Daemon *daemons;
     size_t daemon_count;
-    size_t daemon_selected;
 
     int64_t config_mtime_ns; // when a config file was last changed, to notice an edit
     bool reloading; // the daemon reloads its config; reconnect when it lets go
-
-    char toast[TOAST_LIMIT];
-    size_t toast_len;
-    int64_t toast_ns;
 
     // The signal thread and the client's reader wake the UI thread through
     // the terminal, which only lives while not closing.
