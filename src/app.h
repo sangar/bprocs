@@ -11,6 +11,7 @@
 #include "mc/platform/terminal.h"
 #include "proc.h"
 #include "tui/screen.h"
+#include "tui/hints.h"
 #include "tui/log.h"
 #include "tui/tui.h"
 #include "stats.h"
@@ -29,7 +30,7 @@ typedef struct ProcView {
     uint64_t merged; // the first of its lines not yet in the merged log
 } ProcView;
 
-enum { SEARCH_LIMIT = 120, LABEL_BYTES = 256 };
+enum { SEARCH_BYTES = 119, LABEL_BYTES = 256 };
 
 // UiBox is a part of the screen ui.c draws, each an element of the tree.
 typedef enum UiBox {
@@ -85,6 +86,12 @@ typedef struct App {
     Element boxes[UI_BOX_COUNT];
     Element procs; // the list of rows
     Element log;   // the log view
+    // The footer: hints, or what is typed into the attached process, and
+    // the gap after the search while it is typed.
+    Element hints;
+    TuiHint footer_hints[9]; // what the hints show
+    Element attached_text;
+    Element search_gap;
     // What the borders of the list and the log show, kept until the next frame.
     char procs_info[LABEL_BYTES];
     char log_title[LABEL_BYTES];
@@ -115,8 +122,8 @@ typedef struct App {
     bool done;
 
     // A search marks the lines of the log that hold it; filtering hides the rest.
-    char search[SEARCH_LIMIT];
-    size_t search_len;
+    Element search;        // the field it is typed in
+    Element search_return; // what had the focus before it was typed
     bool typing_search;
     bool filtering;
 

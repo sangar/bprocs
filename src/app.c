@@ -6,6 +6,7 @@
 #include "mc/term/ansi.h"
 #include "protocol.h"
 #include "tui/element.h"
+#include "tui/field.h"
 #include "tui/input.h"
 #include "tui/list.h"
 #include "tui/toast.h"
@@ -297,7 +298,7 @@ static bool group_of(const App *app, size_t index, size_t *group)
 
 String app_search(const App *app)
 {
-    return (String) { app->search, app->search_len };
+    return tui_field_text(app->search);
 }
 
 // note_after_name adds line to log after name in color, padded to width.
@@ -735,34 +736,52 @@ static void jump_to_match(App *app, bool older)
 
 static void toggle_filter(App *app)
 {
-    if (app->search_len == 0) {
+    String search = app_search(app);
+    if (search.len == 0) {
         toast(app, "/ starts a search, & then shows only its lines");
         return;
     }
     app->filtering = !app->filtering;
-    toast(app, app->filtering ? "showing only lines with \"%.*s\"" : "showing every line", (int)app->search_len,
-          app->search);
+    toast(app, app->filtering ? "showing only lines with \"%.*s\"" : "showing every line", (int)search.len,
+          search.data);
 }
 
-// take_search_key edits the search while it is being typed.
+// start_search shows the search field, empty, and gives it the keys.
+static void start_search(App *app)
+{
+    app->typing_search = true;
+    app->search_return = tui_focused(app->ui);
+    tui_field_set_text(app->search, S(""));
+    element_set_hidden(app->search, false);
+    focus(app->search);
+}
+
+// end_search gives the keys back to what had them before the search.
+static void end_search(App *app)
+{
+    app->typing_search = false;
+    element_set_hidden(app->search, true);
+    focus(app->search_return);
+}
+
+// take_search_key takes every key while the search is typed: Enter finds
+// it, Escape and ctrl-c drop it, Tab does nothing and the field takes the rest.
 static void take_search_key(App *app, Event event)
 {
+    if (event.key == KEY_TAB || event.key == KEY_BACKTAB) {
+        return;
+    }
     if (event.key == KEY_ENTER) {
-        app->typing_search = false;
-        if (app->search_len > 0) {
+        end_search(app);
+        if (app_search(app).len > 0) {
             jump_to_match(app, true);
         }
     } else if (event.key == KEY_ESCAPE || (event.key == KEY_CHAR && event.ctrl && event.codepoint == 'c')) {
-        app->typing_search = false;
-        app->search_len = 0;
+        end_search(app);
+        tui_field_set_text(app->search, S(""));
         app->filtering = false;
-    } else if (event.key == KEY_BACKSPACE) {
-        // Back over one whole UTF-8 character.
-        while (app->search_len > 0 && ((unsigned char)app->search[--app->search_len] & 0xc0) == 0x80) {
-        }
-    } else if (event.key == KEY_CHAR && !event.ctrl && app->search_len + event.raw.len < SEARCH_LIMIT) {
-        memcpy(app->search + app->search_len, event.raw.data, event.raw.len);
-        app->search_len += event.raw.len;
+    } else {
+        tui_dispatch(app->ui, app->frame, &event);
     }
 }
 
@@ -1009,8 +1028,7 @@ static void handle_char(App *app, uint32_t c)
         app_log_view(app)->position.held ? follow_log(app) : scroll_log(app, -1);
         return;
     case '/':
-        app->typing_search = true;
-        app->search_len = 0;
+        start_search(app);
         return;
     case 'n':
         jump_to_match(app, true);
@@ -1169,10 +1187,6 @@ static bool take_dialog_event(Element dialog, const Event *event, void *state)
 
 static void handle_event(App *app, Event event)
 {
-    if (app->typing_search && event.key != KEY_MOUSE) {
-        take_search_key(app, event);
-        return;
-    }
     if (app->view_count == 0) {
         if (event.key == KEY_CHAR && (event.codepoint == 'q' || event.codepoint == 'u' || event.codepoint == 'D' ||
                                       event.codepoint == 'p' || (event.ctrl && event.codepoint == 'c'))) {
@@ -1227,12 +1241,19 @@ static void take_input(App *app, const Event *event)
 {
     bool modal = element_is_live(tui_presented(app->ui));
     bool key = event->key != KEY_MOUSE;
-    if (!modal && key && (app->attached || app->typing_search || keeps_key(event))) {
+    if (!modal && key && app->typing_search) {
+        take_search_key(app, *event);
+        return;
+    }
+    if (!modal && key && (app->attached || keeps_key(event))) {
         app->attached ? take_attached_key(app, *event) : handle_event(app, *event);
         return;
     }
     if (!tui_dispatch(app->ui, app->frame, event) && !modal && key) {
         handle_event(app, *event);
+    }
+    if (app->typing_search) {
+        focus(app->search); // a click while the search is typed leaves it the keys
     }
 }
 

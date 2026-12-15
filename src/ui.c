@@ -9,6 +9,8 @@
 #include "tui/dialog.h"
 #include "tui/draw.h"
 #include "tui/element.h"
+#include "tui/field.h"
+#include "tui/hints.h"
 #include "tui/input.h"
 #include "tui/list.h"
 #include "tui/toast.h"
@@ -833,7 +835,8 @@ static String log_info(App *app, const ProcView *view, Rgb *color)
     }
     if (app->filtering) {
         *color = theme->highlight;
-        return str_format(app->frame, "only \"%.*s\"", (int)app->search_len, app->search);
+        String search = app_search(app);
+        return str_format(app->frame, "only \"%.*s\"", (int)search.len, search.data);
     }
     if (!view->position.held) {
         *color = theme->running;
@@ -879,7 +882,7 @@ static void update_log(App *app)
 
 // ---- footer, toast and overlays ----
 
-static void draw_brand(App *app, int x, int y)
+static void draw_brand(const App *app, Screen *screen, int x, int y)
 {
     const Theme *theme = current_theme(app);
     Gradient gradient = { theme->accents[0], theme->accents[1], theme->accents[6] };
@@ -888,75 +891,111 @@ static void draw_brand(App *app, int x, int y)
     for (size_t i = 0; i < brand.len; i++) {
         float t = fmodf((float)i / (float)brand.len * 0.7f + shift * 2.0f, 2.0f);
         t = t > 1.0f ? 2.0f - t : t;
-        screen_glyph(app->canvas, x + (int)i, y, (uint32_t)brand.data[i], gradient_at(gradient, t), ATTR_BOLD);
+        screen_glyph(screen, x + (int)i, y, (uint32_t)brand.data[i], gradient_at(gradient, t), ATTR_BOLD);
     }
 }
 
-static int draw_hint(App *app, int x, int y, int end, const char *key, const char *label)
+// FooterMode is what the footer shows before its hints, or in their place.
+typedef enum FooterMode {
+    FOOTER_HINTS,
+    FOOTER_ATTACHED, // a pill, and where keys go, in place of the hints
+    FOOTER_SEARCH,   // the search being typed
+    FOOTER_DAEMON_GONE,
+} FooterMode;
+
+static FooterMode footer_mode(const App *app)
 {
-    const Theme *theme = current_theme(app);
-    int width = (int)utf8_width(S(key)) + 1 + (int)utf8_width(S(label));
-    if (x + width > end) {
-        return end;
-    }
-    x += screen_text(app->canvas, x, y, end - x, S(key), theme->highlight, ATTR_BOLD) + 1;
-    x += screen_text(app->canvas, x, y, end - x, S(label), theme->muted, 0);
-    return x + 2;
+    return app->attached        ? FOOTER_ATTACHED
+           : app->typing_search ? FOOTER_SEARCH
+           : app->daemon_gone   ? FOOTER_DAEMON_GONE
+                                : FOOTER_HINTS;
 }
 
-static void draw_footer(App *app, Rect rect)
+// pill_text is the word in the pill the footer starts with, if any.
+static String pill_text(FooterMode mode)
 {
-    const Theme *theme = current_theme(app);
+    return mode == FOOTER_ATTACHED ? S(" ATTACHED ") : mode == FOOTER_DAEMON_GONE ? S(" DAEMON STOPPED ") : S("");
+}
+
+// measure_lead and paint_lead are the start of the footer: a column of
+// space, then a pill and a space after it, or the / of a search.
+static TuiSize measure_lead(const void *state)
+{
+    FooterMode mode = footer_mode(state);
+    int pill = (int)utf8_width(pill_text(mode));
+    return (TuiSize) { mode == FOOTER_SEARCH ? 2 : pill > 0 ? pill + 2 : 1, 1 };
+}
+
+static void paint_lead(Canvas *canvas, const void *state)
+{
+    const Theme *theme = current_theme(state);
+    Screen *screen = canvas_screen(canvas);
+    FooterMode mode = footer_mode(state);
+    if (mode == FOOTER_SEARCH) {
+        screen_text(screen, 1, 0, 1, S("/"), theme->highlight, ATTR_BOLD);
+        return;
+    }
+    String pill = pill_text(mode);
+    int width = (int)utf8_width(pill);
+    if (width > 0) {
+        screen_paint(screen, (Rect) { 1, 0, width, 1 }, mode == FOOTER_ATTACHED ? theme->highlight : theme->failed);
+        screen_text(screen, 1, 0, width, pill, theme->background, ATTR_BOLD);
+    }
+}
+
+static void paint_attached_text(Canvas *canvas, const void *state)
+{
+    const App *app = state;
+    const ProcSpec *spec = &app->views[app->rows[app->selected].proc].spec;
+    String text = str_format(app->frame, "keys go to %.*s · ctrl-a detaches", (int)spec->name.len, spec->name.data);
+    screen_text(canvas_screen(canvas), 0, 0, canvas_size(canvas).width, text, current_theme(app)->text, 0);
+}
+
+// The end of the footer: "bprocs" 2 columns from the hints and 2 from the
+// clock, which leaves the last column blank.
+enum { BRAND_GAP = 2, BRAND_WIDTH = 6 };
+
+static TuiSize measure_brand(const void *state)
+{
+    const App *app = state;
     String clock = format_clock(app->frame, clock_wall_ns());
-    int right = rect.x + rect.width - 1;
-    int clock_x = draw_text_right(app->canvas, right, rect.y, clock, theme->muted, 0);
-    int brand_x = clock_x - 8;
-    draw_brand(app, brand_x, rect.y);
-    int end = brand_x - 2;
-    int x = rect.x + 1;
-    if (app->attached) {
-        String pill = S(" ATTACHED ");
-        int width = (int)utf8_width(pill);
-        screen_paint(app->canvas, (Rect) { x, rect.y, width, 1 }, theme->highlight);
-        screen_text(app->canvas, x, rect.y, width, pill, theme->background, ATTR_BOLD);
-        x += width + 1;
-        const ProcSpec *spec = &app_selected_view(app)->spec;
-        String text = str_format(app->frame, "keys go to %.*s · ctrl-a detaches", (int)spec->name.len, spec->name.data);
-        screen_text(app->canvas, x, rect.y, end - x, text, theme->text, 0);
-        return;
+    return (TuiSize) { 2 * BRAND_GAP + BRAND_WIDTH + (int)utf8_width(clock) + 1, 1 };
+}
+
+static void paint_brand(Canvas *canvas, const void *state)
+{
+    const App *app = state;
+    Screen *screen = canvas_screen(canvas);
+    draw_brand(app, screen, BRAND_GAP, 0);
+    String clock = format_clock(app->frame, clock_wall_ns());
+    screen_text(screen, 2 * BRAND_GAP + BRAND_WIDTH, 0, (int)utf8_width(clock), clock, current_theme(app)->muted, 0);
+}
+
+static const char *const HINTS[][2] = {
+    { "↑↓", "select" }, { "⏎", "attach" }, { "s", "start" }, { "x", "stop" }, { "r", "restart" },
+    { "tab", "log" },   { "?", "help" },   { "q", "quit" },  { "D", "down" },
+};
+static const char *const SEARCH_HINTS[][2] = { { "⏎", "find" }, { "esc", "cancel" } };
+static const char *const DAEMON_HINTS[][2] = { { "u", "start it again" }, { "q", "quit" } };
+
+static_assert(countof(HINTS) <= countof(((App *)nullptr)->footer_hints), "the footer holds every hint");
+
+static void update_footer(App *app)
+{
+    FooterMode mode = footer_mode(app);
+    element_set_hidden(app->search_gap, mode != FOOTER_SEARCH);
+    element_set_hidden(app->attached_text, mode != FOOTER_ATTACHED);
+    element_set_hidden(app->hints, mode == FOOTER_ATTACHED);
+    const char *const(*table)[2] = mode == FOOTER_SEARCH        ? SEARCH_HINTS
+                                   : mode == FOOTER_DAEMON_GONE ? DAEMON_HINTS
+                                                                : HINTS;
+    size_t count = mode == FOOTER_SEARCH        ? countof(SEARCH_HINTS)
+                   : mode == FOOTER_DAEMON_GONE ? countof(DAEMON_HINTS)
+                                                : countof(HINTS);
+    for (size_t i = 0; i < count; i++) {
+        app->footer_hints[i] = (TuiHint) { S(table[i][0]), S(table[i][1]) };
     }
-    if (app->typing_search) {
-        x += screen_text(app->canvas, x, rect.y, end - x, S("/"), theme->highlight, ATTR_BOLD);
-        x += screen_text(app->canvas, x, rect.y, end - x, app_search(app), theme->text, 0);
-        screen_glyph(app->canvas, x, rect.y, ' ', theme->text, 0);
-        Cell *cursor = screen_cell(app->canvas, x, rect.y);
-        if (cursor != nullptr) {
-            cursor->bg = theme->text;
-        }
-        x = draw_hint(app, x + 2, rect.y, end, "⏎", "find");
-        draw_hint(app, x, rect.y, end, "esc", "cancel");
-        return;
-    }
-    if (app->daemon_gone) {
-        String pill = S(" DAEMON STOPPED ");
-        int width = (int)utf8_width(pill);
-        screen_paint(app->canvas, (Rect) { x, rect.y, width, 1 }, theme->failed);
-        screen_text(app->canvas, x, rect.y, width, pill, theme->background, ATTR_BOLD);
-        x += width + 1;
-        x = draw_hint(app, x, rect.y, end, "u", "start it again");
-        draw_hint(app, x, rect.y, end, "q", "quit");
-        return;
-    }
-    static const struct {
-        const char *key;
-        const char *label;
-    } HINTS[] = {
-        { "↑↓", "select" }, { "⏎", "attach" }, { "s", "start" }, { "x", "stop" }, { "r", "restart" },
-        { "tab", "log" },   { "?", "help" },   { "q", "quit" },  { "D", "down" },
-    };
-    for (size_t i = 0; i < countof(HINTS) && x < end; i++) {
-        x = draw_hint(app, x, rect.y, end, HINTS[i].key, HINTS[i].label);
-    }
+    tui_hints_set(app->hints, app->footer_hints, count);
 }
 
 // ---- dialogs ----
@@ -1076,10 +1115,10 @@ typedef struct BoxState {
     UiBox kind;
 } BoxState;
 
-// DRAW draws each box but the list's and the log's, which hold their widget.
+// DRAW draws each box but the list's, the log's and the footer's, which hold widgets.
 static void (*const DRAW[UI_BOX_COUNT])(App *app, Rect rect) = {
     [UI_CPU] = draw_cpu,       [UI_MEMORY] = draw_memory, [UI_NETWORK] = draw_network,
-    [UI_DETAIL] = draw_detail, [UI_FOOTER] = draw_footer, [UI_INTRO] = draw_intro,
+    [UI_DETAIL] = draw_detail, [UI_INTRO] = draw_intro,
 };
 
 // box_rect is where box kind goes on the screen.
@@ -1188,15 +1227,38 @@ void ui_build(App *app, UiEvents events)
     }
     Hooks *hooks = arena_push(app->arena, sizeof *hooks);
     *hooks = (Hooks) { app, events };
-    app->procs = tui_list_create(app->ui, (ElementSpec) { .border = BORDER_ROUNDED, .title = S("procs") },
+    // The widgets are absolute, so that the boxes keep their own size
+    // whatever the widgets would like to be.
+    app->procs = tui_list_create(app->ui,
+                                 (ElementSpec) { .position = TUI_ABSOLUTE, .border = BORDER_ROUNDED, .title = S("procs") },
                                  (TuiListSpec) { .paint_row = paint_list_row,
                                                  .paint_header = paint_list_header,
                                                  .changed = list_selected,
                                                  .activate = list_clicked_again,
                                                  .state = hooks });
     add(app->boxes[UI_PROCS], app->procs);
-    app->log = tui_log_create(app->ui, (ElementSpec) { .border = BORDER_ROUNDED }, app->ansi);
+    app->log = tui_log_create(app->ui, (ElementSpec) { .position = TUI_ABSOLUTE, .border = BORDER_ROUNDED }, app->ansi);
     add(app->boxes[UI_LOG], app->log);
+
+    Element footer = element_create(app->ui, (ElementSpec) { .flow = FLOW_ROW, .position = TUI_ABSOLUTE });
+    add(app->boxes[UI_FOOTER], footer);
+    add(footer, element_create(app->ui, (ElementSpec) { .width = tui_fit(),
+                                                        .ops = { .measure = measure_lead, .paint = paint_lead },
+                                                        .state = app }));
+    app->search = tui_field_create(app->ui, (ElementSpec) { .width = tui_fit(), .hidden = true },
+                                   (TuiFieldSpec) { .capacity = SEARCH_BYTES });
+    add(footer, app->search);
+    app->search_gap = element_create(app->ui, (ElementSpec) { .width = tui_cells(1), .hidden = true });
+    add(footer, app->search_gap);
+    app->attached_text = element_create(app->ui, (ElementSpec) { .hidden = true,
+                                                                 .ops = { .paint = paint_attached_text },
+                                                                 .state = app });
+    add(footer, app->attached_text);
+    app->hints = tui_hints_create(app->ui, (ElementSpec) { 0 }, app->footer_hints, 0);
+    add(footer, app->hints);
+    add(footer, element_create(app->ui, (ElementSpec) { .width = tui_fit(),
+                                                        .ops = { .measure = measure_brand, .paint = paint_brand },
+                                                        .state = app }));
 
     app->toast = tui_toast_create(app->ui);
     element_set_offset(app->toast, -1, -1);
@@ -1244,6 +1306,7 @@ void ui_frame(App *app)
         update_procs(app);
         update_log(app);
     }
+    update_footer(app);
     tui_frame(app->ui, app->frame, app->screen);
 }
 
