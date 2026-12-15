@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "mc/term/ansi.h"
+#include "mc/term/spinner.h"
 #include "tui/canvas.h"
 #include "tui/dialog.h"
 #include "tui/draw.h"
@@ -62,12 +63,14 @@ static float ease_out(float t)
 }
 
 // wave runs between 0 and 1 once a period, shifted by phase periods.
-// spinner_glyph is the frame of a braille spinner at time now_ns.
+// spinner_glyph is the frame of libmc's dots spinner at time now_ns, so that
+// every spinner on the screen turns together.
 static uint32_t spinner_glyph(int64_t now_ns)
 {
-    static const uint32_t FRAMES[] = { 0x280B, 0x2819, 0x2839, 0x2838, 0x283C, 0x2834, 0x2826, 0x2827, 0x2807, 0x280F };
-    int64_t frame = now_ns / (80 * NS_PER_MILLISECOND);
-    return FRAMES[(size_t)(frame % (int64_t)countof(FRAMES))];
+    size_t position = 0;
+    uint32_t glyph = ' ';
+    utf8_decode(spinner_frame(SPINNER_DOTS, now_ns / NS_PER_MILLISECOND), &position, &glyph);
+    return glyph;
 }
 
 static float wave(const App *app, int period_ms, float phase)

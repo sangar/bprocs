@@ -16,7 +16,6 @@ enum {
     FRAME_MIN_MS = 16,
     ANIMATION_FRAME_MS = 50,
     SAMPLE_MS = 1000,
-    WHEEL_LINES = 3,
     LOG_PADDING = 2, // a blank column each side inside the log border
     OUTPUT_CAPACITY = 1 << 16,
     LOG_BYTES = 8 << 20,
