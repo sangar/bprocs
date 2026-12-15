@@ -10,7 +10,7 @@
 #include "mc/platform/platform.h"
 #include "mc/platform/terminal.h"
 #include "proc.h"
-#include "mc/term/screen.h"
+#include "tui/screen.h"
 #include "stats.h"
 #include "theme.h"
 #include "userconfig.h"
