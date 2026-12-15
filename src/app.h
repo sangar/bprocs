@@ -11,6 +11,7 @@
 #include "mc/platform/terminal.h"
 #include "proc.h"
 #include "tui/screen.h"
+#include "tui/tui.h"
 #include "stats.h"
 #include "theme.h"
 #include "userconfig.h"
@@ -35,7 +36,20 @@ typedef struct ProcView {
     uint64_t merged; // the first of its lines not yet in the merged log
 } ProcView;
 
-enum { TOAST_LIMIT = 160, INPUT_LIMIT = 8192, SEARCH_LIMIT = 120 };
+enum { TOAST_LIMIT = 160, SEARCH_LIMIT = 120 };
+
+// UiBox is a part of the screen ui.c draws, each an element of the tree.
+typedef enum UiBox {
+    UI_CPU,
+    UI_MEMORY,
+    UI_NETWORK,
+    UI_PROCS,
+    UI_DETAIL,
+    UI_LOG,
+    UI_FOOTER,
+    UI_OVERLAY, // the toast and what shows over everything
+    UI_BOX_COUNT,
+} UiBox;
 
 // Daemon is a daemon the project switcher offers.
 typedef struct Daemon {
@@ -73,7 +87,12 @@ typedef struct App {
     int64_t theme_mtime_ns;
 
     Terminal *terminal;
+    InputReader reader;
     Screen *screen;
+    Tui *ui;
+    Element body; // takes every key and pointer event
+    Element boxes[UI_BOX_COUNT];
+    Screen *canvas; // what ui.c draws on: the screen of the box painting, from its top-left
     ColorDepth color_depth;
     Layout layout;
     unsigned shown_boxes; // the LayoutBox bits the user has not hidden
@@ -118,10 +137,6 @@ typedef struct App {
     Mutex wake_lock;
     bool closing;
     atomic_bool stop_signal;
-
-    unsigned char input[INPUT_LIMIT];
-    size_t input_len;
-    bool pasting; // the rest of a paste longer than the input buffer is still arriving
 } App;
 
 // app_create takes over client, which app_destroy closes.

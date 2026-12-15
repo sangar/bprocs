@@ -1,9 +1,12 @@
 #include "ui.h"
 
+#include <assert.h>
 #include <math.h>
 
 #include "mc/term/ansi.h"
+#include "tui/canvas.h"
 #include "tui/draw.h"
+#include "tui/element.h"
 #include "mc/text/unicode.h"
 #include "mc/text/utf8.h"
 #include "format.h"
@@ -104,10 +107,10 @@ static void draw_cores(App *app, Rect area, int columns)
         int x = area.x + (int)(i / rows) * CORE_COLUMN;
         int y = area.y + (int)(i % rows);
         float share = stats->cores[i];
-        screen_text(app->screen, x, y, 3, str_format(app->frame, "C%zu", i), theme->muted, 0);
-        draw_meter(app->screen, x + 4, y, 6, share, theme->cpu, theme->faint, (MeterGlyphs) { 0 });
+        screen_text(app->canvas, x, y, 3, str_format(app->frame, "C%zu", i), theme->muted, 0);
+        draw_meter(app->canvas, x + 4, y, 6, share, theme->cpu, theme->faint, (MeterGlyphs) { 0 });
         String percent = str_format(app->frame, "%3.0f%%", (double)share * 100.0);
-        screen_text(app->screen, x + 11, y, 4, percent, gradient_at(theme->cpu, share), 0);
+        screen_text(app->canvas, x + 11, y, 4, percent, gradient_at(theme->cpu, share), 0);
     }
 }
 
@@ -116,7 +119,7 @@ static void draw_cpu(App *app, Rect rect)
     const Theme *theme = current_theme(app);
     const SystemStats *stats = &app->system;
     String info = str_format(app->frame, "load %.2f %.2f %.2f", stats->load[0], stats->load[1], stats->load[2]);
-    draw_panel(app->screen, rect, panel_style(app, S("cpu"), theme->text, info, theme->muted, false));
+    draw_panel(app->canvas, rect, panel_style(app, S("cpu"), theme->text, info, theme->muted, false));
     Rect inner = rect_inner(rect);
     if (inner.width < 12 || inner.height < 1) {
         return;
@@ -129,16 +132,16 @@ static void draw_cpu(App *app, Rect rect)
     }
     int panel = columns * CORE_COLUMN;
     Rect graph = { inner.x, inner.y, inner.width - panel, inner.height };
-    draw_graph(app->screen, graph, &stats->cpu, 1.0f, theme->cpu, false);
+    draw_graph(app->canvas, graph, &stats->cpu, 1.0f, theme->cpu, false);
     float now = history_newest(&stats->cpu);
     int x = graph.x + 1;
-    x += screen_text(app->screen, x, graph.y, 6, S("total "), theme->muted, 0);
+    x += screen_text(app->canvas, x, graph.y, 6, S("total "), theme->muted, 0);
     String percent = str_format(app->frame, "%.0f%%", (double)now * 100.0);
-    x += screen_text(app->screen, x, graph.y, 6, percent, gradient_at(theme->cpu, now), ATTR_BOLD);
+    x += screen_text(app->canvas, x, graph.y, 6, percent, gradient_at(theme->cpu, now), ATTR_BOLD);
     String span = format_span(app->frame, stats->uptime_seconds * NS_PER_SECOND);
     String uptime = str_format(app->frame, "up %.*s", (int)span.len, span.data);
     if (inner.height > 1) {
-        screen_text(app->screen, graph.x + 1, graph.y + graph.height - 1, graph.width - 2, uptime, theme->muted, 0);
+        screen_text(app->canvas, graph.x + 1, graph.y + graph.height - 1, graph.width - 2, uptime, theme->muted, 0);
     }
     if (columns > 0) {
         draw_cores(app, (Rect) { graph.x + graph.width, inner.y, panel, inner.height }, columns);
@@ -148,12 +151,12 @@ static void draw_cpu(App *app, Rect rect)
 static void draw_usage_line(App *app, int x, int y, int width, String label, uint64_t used, uint64_t total)
 {
     const Theme *theme = current_theme(app);
-    screen_text(app->screen, x, y, width, label, theme->muted, 0);
+    screen_text(app->canvas, x, y, width, label, theme->muted, 0);
     String used_text = format_size(app->frame, used);
     String total_text = format_size(app->frame, total);
     String amount = str_format(app->frame, "%.*s / %.*s", (int)used_text.len, used_text.data, (int)total_text.len,
                                total_text.data);
-    draw_text_right(app->screen, x + width, y, amount, theme->text, 0);
+    draw_text_right(app->canvas, x + width, y, amount, theme->text, 0);
 }
 
 static void draw_memory(App *app, Rect rect)
@@ -162,22 +165,22 @@ static void draw_memory(App *app, Rect rect)
     const SystemStats *stats = &app->system;
     float share = history_newest(&stats->memory);
     String info = str_format(app->frame, "%.0f%%", (double)share * 100.0);
-    draw_panel(app->screen, rect, panel_style(app, S("mem"), theme->text, info, gradient_at(theme->memory, share), false));
+    draw_panel(app->canvas, rect, panel_style(app, S("mem"), theme->text, info, gradient_at(theme->memory, share), false));
     Rect inner = rect_inner(rect);
     if (inner.width < 12 || inner.height < 2) {
         return;
     }
     int y = inner.y;
     draw_usage_line(app, inner.x, y++, inner.width, S("used"), stats->memory_used, stats->memory_total);
-    draw_meter(app->screen, inner.x, y++, inner.width, share, theme->memory, theme->faint, (MeterGlyphs) { 0 });
+    draw_meter(app->canvas, inner.x, y++, inner.width, share, theme->memory, theme->faint, (MeterGlyphs) { 0 });
     if (stats->swap_total > 0 && inner.height >= 6) {
         float swap = (float)((double)stats->swap_used / (double)stats->swap_total);
         draw_usage_line(app, inner.x, y++, inner.width, S("swap"), stats->swap_used, stats->swap_total);
-        draw_meter(app->screen, inner.x, y++, inner.width, swap, theme->memory, theme->faint, (MeterGlyphs) { 0 });
+        draw_meter(app->canvas, inner.x, y++, inner.width, swap, theme->memory, theme->faint, (MeterGlyphs) { 0 });
     }
     Rect graph = { inner.x, y, inner.width, inner.y + inner.height - y };
     if (graph.height > 0) {
-        draw_graph(app->screen, graph, &stats->memory, 1.0f, theme->memory, false);
+        draw_graph(app->canvas, graph, &stats->memory, 1.0f, theme->memory, false);
     }
 }
 
@@ -185,7 +188,7 @@ static void draw_network(App *app, Rect rect)
 {
     const Theme *theme = current_theme(app);
     const SystemStats *stats = &app->system;
-    draw_panel(app->screen, rect, panel_style(app, S("net"), theme->text, S(""), theme->muted, false));
+    draw_panel(app->canvas, rect, panel_style(app, S("net"), theme->text, S(""), theme->muted, false));
     Rect inner = rect_inner(rect);
     if (inner.width < 8 || inner.height < 2) {
         return;
@@ -196,17 +199,17 @@ static void draw_network(App *app, Rect rect)
     int top = (inner.height + 1) / 2;
     Rect down = { inner.x, inner.y, inner.width, top };
     Rect up = { inner.x, inner.y + top, inner.width, inner.height - top };
-    draw_graph(app->screen, down, &stats->download, scale, theme->download, false);
-    draw_graph(app->screen, up, &stats->upload, scale, theme->upload, true);
+    draw_graph(app->canvas, down, &stats->download, scale, theme->download, false);
+    draw_graph(app->canvas, up, &stats->upload, scale, theme->upload, true);
     String received = format_rate(app->frame, history_newest(&stats->download));
     String sent = format_rate(app->frame, history_newest(&stats->upload));
     int x = inner.x + 1;
-    screen_text(app->screen, x, inner.y, inner.width - 2,
+    screen_text(app->canvas, x, inner.y, inner.width - 2,
                 str_format(app->frame, "▼ %.*s", (int)received.len, received.data), theme->download.end, ATTR_BOLD);
-    screen_text(app->screen, x, inner.y + inner.height - 1, inner.width - 2,
+    screen_text(app->canvas, x, inner.y + inner.height - 1, inner.width - 2,
                 str_format(app->frame, "▲ %.*s", (int)sent.len, sent.data), theme->upload.middle, ATTR_BOLD);
     String peak_text = format_rate(app->frame, peak);
-    draw_text_right(app->screen, inner.x + inner.width - 1, inner.y, str_format(app->frame, "max %.*s",
+    draw_text_right(app->canvas, inner.x + inner.width - 1, inner.y, str_format(app->frame, "max %.*s",
                                                                                  (int)peak_text.len, peak_text.data),
                     theme->muted, 0);
 }
@@ -375,7 +378,7 @@ static void paint_row(App *app, Rect inner, int y, size_t row, const ProcView *v
     float flash_ms = elapsed_ms(app, view->state_changed_ns);
     bool flashing = (status.state == PROC_CRASHED || status.state == PROC_FAILED) && flash_ms < FLASH_MS;
     for (int x = inner.x; x < inner.x + inner.width; x++) {
-        Cell *cell = screen_cell(app->screen, x, y);
+        Cell *cell = screen_cell(app->canvas, x, y);
         if (cell == nullptr) {
             continue;
         }
@@ -389,7 +392,7 @@ static void paint_row(App *app, Rect inner, int y, size_t row, const ProcView *v
     }
     if (selected) {
         Rgb marker = app->focus == FOCUS_PROCS ? theme->focus : theme->muted;
-        screen_glyph(app->screen, inner.x, y, GLYPH_SELECTED, marker, 0);
+        screen_glyph(app->canvas, inner.x, y, GLYPH_SELECTED, marker, 0);
     }
 }
 
@@ -399,16 +402,16 @@ static void draw_usage(App *app, Columns columns, int y, const ProcStats *stats,
     const Theme *theme = current_theme(app);
     if (columns.cpu) {
         String cpu = active ? str_format(app->frame, "%.0f%%", (double)stats->cpu_now * 100.0) : S("·");
-        draw_text_right(app->screen, columns.cpu_x + CPU_WIDTH, y, cpu,
+        draw_text_right(app->canvas, columns.cpu_x + CPU_WIDTH, y, cpu,
                         active ? gradient_at(theme->cpu, stats->cpu_now) : theme->muted, 0);
     }
     if (columns.spark) {
         float scale = fmaxf(1.0f, history_peak(&stats->cpu, SPARK_WIDTH));
-        draw_sparkline(app->screen, columns.spark_x, y, SPARK_WIDTH, &stats->cpu, scale, theme->cpu, theme->faint, (String) { 0 });
+        draw_sparkline(app->canvas, columns.spark_x, y, SPARK_WIDTH, &stats->cpu, scale, theme->cpu, theme->faint, (String) { 0 });
     }
     if (columns.memory) {
         String memory = active && stats->memory_now > 0 ? format_size(app->frame, stats->memory_now) : S("·");
-        draw_text_right(app->screen, columns.memory_x + MEMORY_WIDTH, y, memory, active ? theme->text : theme->muted,
+        draw_text_right(app->canvas, columns.memory_x + MEMORY_WIDTH, y, memory, active ? theme->text : theme->muted,
                         0);
     }
 }
@@ -429,7 +432,7 @@ static void draw_proc_row(App *app, Rect inner, Columns columns, int y, size_t r
     uint32_t glyph;
     Rgb glyph_color;
     status_mark(app, index, status, &glyph, &glyph_color);
-    screen_glyph(app->screen, inner.x + 1 + indent, y, glyph, glyph_color, 0);
+    screen_glyph(app->canvas, inner.x + 1 + indent, y, glyph, glyph_color, 0);
 
     Rgb name_color = app_accent(app, index);
     if (!active && status.state != PROC_CRASHED) {
@@ -437,17 +440,17 @@ static void draw_proc_row(App *app, Rect inner, Columns columns, int y, size_t r
     }
     String name = indent > 0 ? group_short_name(spec->name) : spec->name;
     int name_width = columns.name_width - indent;
-    screen_text(app->screen, columns.name_x + indent, y, name_width, name, name_color,
+    screen_text(app->canvas, columns.name_x + indent, y, name_width, name, name_color,
                 selected ? ATTR_BOLD : 0);
     if (columns.port && spec->port > 0) {
-        screen_text(app->screen, columns.port_x, y, PORT_WIDTH, str_format(app->frame, ":%d", spec->port),
+        screen_text(app->canvas, columns.port_x, y, PORT_WIDTH, str_format(app->frame, ":%d", spec->port),
                     theme->muted, 0);
     }
     draw_usage(app, columns, y, &view->stats, active);
     if (columns.status) {
         Rgb color;
         String word = ansi_truncate(status_word(app, status, &color), STATUS_WIDTH);
-        draw_text_right(app->screen, columns.status_x + STATUS_WIDTH, y, word, color, 0);
+        draw_text_right(app->canvas, columns.status_x + STATUS_WIDTH, y, word, color, 0);
     }
 }
 
@@ -501,21 +504,21 @@ static void draw_header(App *app, Rect inner, Columns columns, int y, size_t row
     uint32_t glyph;
     Rgb glyph_color;
     status_mark(app, app_group_worst(app, group), view->status, &glyph, &glyph_color);
-    screen_glyph(app->screen, inner.x + 1, y, glyph, glyph_color, 0);
-    screen_glyph(app->screen, columns.name_x, y, g->expanded ? GLYPH_EXPANDED : GLYPH_COLLAPSED, theme->muted, 0);
+    screen_glyph(app->canvas, inner.x + 1, y, glyph, glyph_color, 0);
+    screen_glyph(app->canvas, columns.name_x, y, g->expanded ? GLYPH_EXPANDED : GLYPH_COLLAPSED, theme->muted, 0);
 
     Rgb name_color = app_accent(app, g->first);
     if (active == 0 && view->status.state != PROC_CRASHED) {
         name_color = rgb_mix(name_color, theme->muted, 0.55f);
     }
     int name_width = columns.name_width - GROUP_INDENT;
-    screen_text(app->screen, columns.name_x + GROUP_INDENT, y, name_width, g->name, name_color,
+    screen_text(app->canvas, columns.name_x + GROUP_INDENT, y, name_width, g->name, name_color,
                 ATTR_BOLD);
     draw_usage(app, columns, y, &view->stats, active > 0);
     if (columns.status) {
         Rgb color;
         String word = ansi_truncate(group_word(app, group, &color), STATUS_WIDTH);
-        draw_text_right(app->screen, columns.status_x + STATUS_WIDTH, y, word, color, 0);
+        draw_text_right(app->canvas, columns.status_x + STATUS_WIDTH, y, word, color, 0);
     }
 }
 
@@ -524,18 +527,18 @@ static void draw_list_header(App *app, Rect inner, Columns columns)
     const Theme *theme = current_theme(app);
     Rgb color = rgb_mix(theme->muted, theme->text, 0.25f);
     int y = inner.y;
-    screen_text(app->screen, columns.name_x, y, columns.name_width, S("name"), color, ATTR_BOLD);
+    screen_text(app->canvas, columns.name_x, y, columns.name_width, S("name"), color, ATTR_BOLD);
     if (columns.port) {
-        screen_text(app->screen, columns.port_x, y, PORT_WIDTH, S("port"), color, ATTR_BOLD);
+        screen_text(app->canvas, columns.port_x, y, PORT_WIDTH, S("port"), color, ATTR_BOLD);
     }
     if (columns.cpu) {
-        draw_text_right(app->screen, columns.cpu_x + CPU_WIDTH, y, S("cpu"), color, ATTR_BOLD);
+        draw_text_right(app->canvas, columns.cpu_x + CPU_WIDTH, y, S("cpu"), color, ATTR_BOLD);
     }
     if (columns.memory) {
-        draw_text_right(app->screen, columns.memory_x + MEMORY_WIDTH, y, S("mem"), color, ATTR_BOLD);
+        draw_text_right(app->canvas, columns.memory_x + MEMORY_WIDTH, y, S("mem"), color, ATTR_BOLD);
     }
     if (columns.status) {
-        draw_text_right(app->screen, columns.status_x + STATUS_WIDTH, y, S("up"), color, ATTR_BOLD);
+        draw_text_right(app->canvas, columns.status_x + STATUS_WIDTH, y, S("up"), color, ATTR_BOLD);
     }
 }
 
@@ -551,7 +554,7 @@ static void draw_scrollbar(App *app, Rect rect, size_t first, size_t visible, si
     thumb = thumb < 1 ? 1 : thumb;
     int start = (int)((size_t)(track - thumb) * first / (total - visible));
     for (int i = 0; i < thumb; i++) {
-        screen_glyph(app->screen, rect.x + rect.width - 1, rect.y + 1 + start + i, GLYPH_THUMB, color, 0);
+        screen_glyph(app->canvas, rect.x + rect.width - 1, rect.y + 1 + start + i, GLYPH_THUMB, color, 0);
     }
 }
 
@@ -570,7 +573,7 @@ static void draw_procs(App *app, Rect rect)
     }
     String info = str_format(app->frame, "%zu/%zu up", running, app->view_count);
     bool focused = app->focus == FOCUS_PROCS;
-    draw_panel(app->screen, rect, panel_style(app, S("procs"), theme->text, info, theme->running, focused));
+    draw_panel(app->canvas, rect, panel_style(app, S("procs"), theme->text, info, theme->running, focused));
     Rect inner = rect_inner(rect);
     if (inner.width < NAME_MIN || inner.height < 2) {
         return;
@@ -595,8 +598,8 @@ static int draw_fact(App *app, int x, int y, int end, String label, String value
     if (x + width > end) {
         return x;
     }
-    x += screen_text(app->screen, x, y, end - x, label, theme->muted, 0) + 1;
-    x += screen_text(app->screen, x, y, end - x, value, theme->text, 0);
+    x += screen_text(app->canvas, x, y, end - x, label, theme->muted, 0) + 1;
+    x += screen_text(app->canvas, x, y, end - x, value, theme->text, 0);
     return x + 2;
 }
 
@@ -652,8 +655,8 @@ static String state_label(App *app, size_t index, Rgb *color)
 static void draw_graph_label(App *app, int x, int y, String label, String value, Rgb value_color)
 {
     const Theme *theme = current_theme(app);
-    x += screen_text(app->screen, x, y, 8, label, theme->muted, 0) + 1;
-    screen_text(app->screen, x, y, 12, value, value_color, ATTR_BOLD);
+    x += screen_text(app->canvas, x, y, 8, label, theme->muted, 0) + 1;
+    screen_text(app->canvas, x, y, 12, value, value_color, ATTR_BOLD);
 }
 
 // draw_detail_graphs draws the cpu and memory history of stats in the rows
@@ -672,10 +675,10 @@ static void draw_detail_graphs(App *app, Rect inner, const ProcStats *stats)
     // Scaled to the recent peak, so that a mostly idle process still shows its activity.
     float cpu_scale = fmaxf(0.1f, history_peak(&stats->cpu, span) * 1.15f);
     float memory_scale = fmaxf(1024.0f * 1024.0f, history_peak(&stats->memory, span) * 1.25f);
-    draw_graph(app->screen, cpu, &stats->cpu, cpu_scale, theme->cpu, false);
-    draw_graph(app->screen, memory, &stats->memory, memory_scale, theme->memory, false);
+    draw_graph(app->canvas, cpu, &stats->cpu, cpu_scale, theme->cpu, false);
+    draw_graph(app->canvas, memory, &stats->memory, memory_scale, theme->memory, false);
     for (int y = cpu.y; y < cpu.y + cpu.height; y++) {
-        screen_glyph(app->screen, cpu.x + cpu.width, y, GLYPH_DIVIDER, theme->faint, 0);
+        screen_glyph(app->canvas, cpu.x + cpu.width, y, GLYPH_DIVIDER, theme->faint, 0);
     }
     float cpu_now = stats->cpu_now;
     draw_graph_label(app, cpu.x + 1, cpu.y, S("cpu"), str_format(app->frame, "%.1f%%", (double)cpu_now * 100.0),
@@ -685,10 +688,10 @@ static void draw_detail_graphs(App *app, Rect inner, const ProcStats *stats)
     float cpu_peak = history_peak(&stats->cpu, span);
     if (cpu_peak > 0.0f) {
         String peak = str_format(app->frame, "peak %.0f%%", (double)cpu_peak * 100.0);
-        draw_text_right(app->screen, cpu.x + cpu.width - 1, cpu.y, peak, theme->muted, 0);
+        draw_text_right(app->canvas, cpu.x + cpu.width - 1, cpu.y, peak, theme->muted, 0);
     }
     String memory_peak = format_size(app->frame, (uint64_t)history_peak(&stats->memory, span));
-    draw_text_right(app->screen, memory.x + memory.width - 1, memory.y,
+    draw_text_right(app->canvas, memory.x + memory.width - 1, memory.y,
                     str_format(app->frame, "peak %.*s", (int)memory_peak.len, memory_peak.data), theme->muted, 0);
 }
 
@@ -699,11 +702,11 @@ static void draw_bottom_line(App *app, Rect inner, const char *problem, String t
     int bottom = inner.y + inner.height - 1;
     if (problem[0] != '\0') {
         String line = str_format(app->frame, "✖ %s", problem);
-        screen_text(app->screen, inner.x + 1, bottom, inner.width - 2, line, theme->failed,
+        screen_text(app->canvas, inner.x + 1, bottom, inner.width - 2, line, theme->failed,
                     0);
         return;
     }
-    screen_text(app->screen, inner.x + 1, bottom, inner.width - 2, text,
+    screen_text(app->canvas, inner.x + 1, bottom, inner.width - 2, text,
                 rgb_mix(theme->muted, theme->text, 0.2f), ATTR_ITALIC);
 }
 
@@ -714,7 +717,7 @@ static void draw_proc_detail(App *app, Rect rect, size_t index)
     ProcStatus status = view->status;
     Rgb state_color;
     String state = state_label(app, index, &state_color);
-    draw_panel(app->screen, rect, panel_style(app, spec->name, app_accent(app, index), state, state_color, false));
+    draw_panel(app->canvas, rect, panel_style(app, spec->name, app_accent(app, index), state, state_color, false));
     Rect inner = rect_inner(rect);
     if (inner.width < 20 || inner.height < 3) {
         return;
@@ -762,7 +765,7 @@ static void draw_group_detail(App *app, Rect rect, size_t group)
         state = str_format(app->frame, "%zu/%zu up", up, g->count);
         state_color = up == g->count ? theme->running : theme->muted;
     }
-    draw_panel(app->screen, rect, panel_style(app, g->name, app_accent(app, g->first), state, state_color, false));
+    draw_panel(app->canvas, rect, panel_style(app, g->name, app_accent(app, g->first), state, state_color, false));
     Rect inner = rect_inner(rect);
     if (inner.width < 20 || inner.height < 3) {
         return;
@@ -841,11 +844,11 @@ static void highlight_matches(App *app, Rect area, int y, int rows)
     const Theme *theme = current_theme(app);
     for (int row = y; row < y + rows; row++) {
         for (int x = area.x; x + search.columns <= area.x + area.width; x++) {
-            if (!matches_at(app->screen, x, row, &search)) {
+            if (!matches_at(app->canvas, x, row, &search)) {
                 continue;
             }
             for (int i = 0; i < search.columns; i++) {
-                Cell *cell = screen_cell(app->screen, x + i, row);
+                Cell *cell = screen_cell(app->canvas, x + i, row);
                 cell->bg = theme->highlight;
                 cell->fg = theme->background;
             }
@@ -867,7 +870,7 @@ static int draw_log_line(LogCanvas *canvas, String line)
     int shown = rows - skip;
     int y = canvas->area.y + canvas->remaining - shown;
     Rect rect = { canvas->area.x, y, canvas->area.width, shown };
-    screen_wrapped(canvas->app->screen, rect, skip, line, log_style(current_theme(canvas->app)));
+    screen_wrapped(canvas->app->canvas, rect, skip, line, log_style(current_theme(canvas->app)));
     highlight_matches(canvas->app, canvas->area, y, shown);
     canvas->remaining -= shown;
     return y - skip;
@@ -892,7 +895,7 @@ static uint64_t draw_log_from_top(App *app, const LogBuffer *log, Rect area, uin
             continue;
         }
         Rect rect = { area.x, y, area.width, bottom - y };
-        screen_wrapped(app->screen, rect, 0, line, log_style(current_theme(app)));
+        screen_wrapped(app->canvas, rect, 0, line, log_style(current_theme(app)));
         int rows = wrapped_rows(line, area.width);
         highlight_matches(app, area, y, rows);
         y += rows;
@@ -907,7 +910,7 @@ static void draw_cursor(App *app, Rect area, int line_y, String partial)
     int row;
     int column;
     wrapped_end(partial, area.width, &row, &column);
-    Cell *cell = screen_cell(app->screen, area.x + column, line_y + row);
+    Cell *cell = screen_cell(app->canvas, area.x + column, line_y + row);
     bool visible = (app->now_ns / NS_PER_MILLISECOND / (BLINK_MS / 2)) % 2 == 0;
     if (cell != nullptr && line_y + row < area.y + area.height && visible) {
         cell->bg = theme->text;
@@ -974,7 +977,7 @@ static void draw_log(App *app, Rect rect)
         box.glow = rgb_mix(theme->highlight, theme->focus, wave(app, PULSE_MS, 0.0f));
         box.border = rgb_mix(box.glow, theme->border, 0.5f);
     }
-    draw_panel(app->screen, rect, box);
+    draw_panel(app->canvas, rect, box);
     Rect inner = rect_inner(rect);
     if (inner.width < 4 || inner.height < 1) {
         return;
@@ -997,7 +1000,7 @@ static void draw_log(App *app, Rect rect)
     if (!view->following && canvas.remaining > 0) {
         // Scrolled back to the oldest output, which does not fill the view:
         // show it from the top and the newer lines after it.
-        screen_paint(app->screen, area, theme->background);
+        screen_paint(app->canvas, area, theme->background);
         view->anchor = draw_log_from_top(app, log, area, first, end);
         view->following = view->anchor + 1 >= end;
     }
@@ -1008,7 +1011,7 @@ static void draw_log(App *app, Rect rect)
                       : app->rows[app->selected].header ? S("lines of its processes show here as they come")
                                                         : placeholder(status);
         int x = area.x + (area.width - (int)utf8_width(text)) / 2;
-        screen_text(app->screen, x, area.y + area.height / 2, area.width, text, theme->muted, ATTR_ITALIC);
+        screen_text(app->canvas, x, area.y + area.height / 2, area.width, text, theme->muted, ATTR_ITALIC);
     }
     size_t total = (size_t)(end - first);
     size_t bottom = view->following ? total : (size_t)(view->anchor - first + 1);
@@ -1027,7 +1030,7 @@ static void draw_brand(App *app, int x, int y)
     for (size_t i = 0; i < brand.len; i++) {
         float t = fmodf((float)i / (float)brand.len * 0.7f + shift * 2.0f, 2.0f);
         t = t > 1.0f ? 2.0f - t : t;
-        screen_glyph(app->screen, x + (int)i, y, (uint32_t)brand.data[i], gradient_at(gradient, t), ATTR_BOLD);
+        screen_glyph(app->canvas, x + (int)i, y, (uint32_t)brand.data[i], gradient_at(gradient, t), ATTR_BOLD);
     }
 }
 
@@ -1038,8 +1041,8 @@ static int draw_hint(App *app, int x, int y, int end, const char *key, const cha
     if (x + width > end) {
         return end;
     }
-    x += screen_text(app->screen, x, y, end - x, S(key), theme->highlight, ATTR_BOLD) + 1;
-    x += screen_text(app->screen, x, y, end - x, S(label), theme->muted, 0);
+    x += screen_text(app->canvas, x, y, end - x, S(key), theme->highlight, ATTR_BOLD) + 1;
+    x += screen_text(app->canvas, x, y, end - x, S(label), theme->muted, 0);
     return x + 2;
 }
 
@@ -1048,7 +1051,7 @@ static void draw_footer(App *app, Rect rect)
     const Theme *theme = current_theme(app);
     String clock = format_clock(app->frame, clock_wall_ns());
     int right = rect.x + rect.width - 1;
-    int clock_x = draw_text_right(app->screen, right, rect.y, clock, theme->muted, 0);
+    int clock_x = draw_text_right(app->canvas, right, rect.y, clock, theme->muted, 0);
     int brand_x = clock_x - 8;
     draw_brand(app, brand_x, rect.y);
     int end = brand_x - 2;
@@ -1056,19 +1059,19 @@ static void draw_footer(App *app, Rect rect)
     if (app->focus == FOCUS_INPUT) {
         String pill = S(" ATTACHED ");
         int width = (int)utf8_width(pill);
-        screen_paint(app->screen, (Rect) { x, rect.y, width, 1 }, theme->highlight);
-        screen_text(app->screen, x, rect.y, width, pill, theme->background, ATTR_BOLD);
+        screen_paint(app->canvas, (Rect) { x, rect.y, width, 1 }, theme->highlight);
+        screen_text(app->canvas, x, rect.y, width, pill, theme->background, ATTR_BOLD);
         x += width + 1;
         const ProcSpec *spec = &app_selected_view(app)->spec;
         String text = str_format(app->frame, "keys go to %.*s · ctrl-a detaches", (int)spec->name.len, spec->name.data);
-        screen_text(app->screen, x, rect.y, end - x, text, theme->text, 0);
+        screen_text(app->canvas, x, rect.y, end - x, text, theme->text, 0);
         return;
     }
     if (app->typing_search) {
-        x += screen_text(app->screen, x, rect.y, end - x, S("/"), theme->highlight, ATTR_BOLD);
-        x += screen_text(app->screen, x, rect.y, end - x, app_search(app), theme->text, 0);
-        screen_glyph(app->screen, x, rect.y, ' ', theme->text, 0);
-        Cell *cursor = screen_cell(app->screen, x, rect.y);
+        x += screen_text(app->canvas, x, rect.y, end - x, S("/"), theme->highlight, ATTR_BOLD);
+        x += screen_text(app->canvas, x, rect.y, end - x, app_search(app), theme->text, 0);
+        screen_glyph(app->canvas, x, rect.y, ' ', theme->text, 0);
+        Cell *cursor = screen_cell(app->canvas, x, rect.y);
         if (cursor != nullptr) {
             cursor->bg = theme->text;
         }
@@ -1079,8 +1082,8 @@ static void draw_footer(App *app, Rect rect)
     if (app->daemon_gone) {
         String pill = S(" DAEMON STOPPED ");
         int width = (int)utf8_width(pill);
-        screen_paint(app->screen, (Rect) { x, rect.y, width, 1 }, theme->failed);
-        screen_text(app->screen, x, rect.y, width, pill, theme->background, ATTR_BOLD);
+        screen_paint(app->canvas, (Rect) { x, rect.y, width, 1 }, theme->failed);
+        screen_text(app->canvas, x, rect.y, width, pill, theme->background, ATTR_BOLD);
         x += width + 1;
         x = draw_hint(app, x, rect.y, end, "u", "start it again");
         draw_hint(app, x, rect.y, end, "q", "quit");
@@ -1110,21 +1113,21 @@ static void draw_toast(App *app)
     float alpha = ease_out(fminf(fminf(fade_in, fade_out), 1.0f));
     String text = { app->toast, app->toast_len };
     int width = (int)utf8_width(text) + 4;
-    int screen_w = screen_width(app->screen);
+    int screen_w = screen_width(app->canvas);
     width = width > screen_w - 2 ? screen_w - 2 : width;
     Rect rect = { screen_w - width - 1, app->layout.footer.y - 3, width, 3 };
     Rgb background = rgb_mix(theme->background, theme->surface, alpha);
-    screen_paint(app->screen, rect, background);
+    screen_paint(app->canvas, rect, background);
     Rgb border = rgb_mix(theme->background, theme->focus, alpha);
-    draw_panel(app->screen, rect, (Panel) { .border = rgb_mix(background, border, 0.6f), .glow = border });
-    screen_text(app->screen, rect.x + 2, rect.y + 1, width - 4, text,
+    draw_panel(app->canvas, rect, (Panel) { .border = rgb_mix(background, border, 0.6f), .glow = border });
+    screen_text(app->canvas, rect.x + 2, rect.y + 1, width - 4, text,
                 rgb_mix(theme->background, theme->text, alpha), 0);
 }
 
 static Rect centered(App *app, int width, int height)
 {
-    int screen_w = screen_width(app->screen);
-    int screen_h = screen_height(app->screen);
+    int screen_w = screen_width(app->canvas);
+    int screen_h = screen_height(app->canvas);
     width = width > screen_w ? screen_w : width;
     height = height > screen_h ? screen_h : height;
     return (Rect) { (screen_w - width) / 2, (screen_h - height) / 2, width, height };
@@ -1160,30 +1163,30 @@ static void draw_help(App *app)
         { "mouse", "click to select, wheel to scroll" },
     };
     const Theme *theme = current_theme(app);
-    Rect all = { 0, 0, screen_width(app->screen), screen_height(app->screen) };
-    screen_shade(app->screen, all, 0.35f);
+    Rect all = { 0, 0, screen_width(app->canvas), screen_height(app->canvas) };
+    screen_shade(app->canvas, all, 0.35f);
     Rect rect = centered(app, 58, (int)countof(KEYS) + 4);
-    screen_paint(app->screen, rect, theme->surface);
-    draw_panel(app->screen, rect,
+    screen_paint(app->canvas, rect, theme->surface);
+    draw_panel(app->canvas, rect,
              panel_style(app, S("keys"), theme->text, S(current_theme(app)->name), theme->muted, true));
     for (size_t i = 0; i < countof(KEYS); i++) {
         int y = rect.y + 2 + (int)i;
-        screen_text(app->screen, rect.x + 3, y, 12, S(KEYS[i].keys), theme->highlight, ATTR_BOLD);
-        screen_text(app->screen, rect.x + 16, y, rect.width - 19, S(KEYS[i].what), theme->text, 0);
+        screen_text(app->canvas, rect.x + 3, y, 12, S(KEYS[i].keys), theme->highlight, ATTR_BOLD);
+        screen_text(app->canvas, rect.x + 16, y, rect.width - 19, S(KEYS[i].what), theme->text, 0);
     }
 }
 
 static void draw_switcher(App *app)
 {
     const Theme *theme = current_theme(app);
-    Rect all = { 0, 0, screen_width(app->screen), screen_height(app->screen) };
-    screen_shade(app->screen, all, 0.35f);
+    Rect all = { 0, 0, screen_width(app->canvas), screen_height(app->canvas) };
+    screen_shade(app->canvas, all, 0.35f);
     int rows = app->daemon_count > 0 ? (int)app->daemon_count : 1;
     Rect rect = centered(app, 72, rows + 4);
-    screen_paint(app->screen, rect, theme->surface);
-    draw_panel(app->screen, rect, panel_style(app, S("projects"), theme->text, S("⏎ switch · esc"), theme->muted, true));
+    screen_paint(app->canvas, rect, theme->surface);
+    draw_panel(app->canvas, rect, panel_style(app, S("projects"), theme->text, S("⏎ switch · esc"), theme->muted, true));
     if (app->daemon_count == 0) {
-        screen_text(app->screen, rect.x + 3, rect.y + 2, rect.width - 6, S("no daemon runs"), theme->muted, ATTR_ITALIC);
+        screen_text(app->canvas, rect.x + 3, rect.y + 2, rect.width - 6, S("no daemon runs"), theme->muted, ATTR_ITALIC);
         return;
     }
     for (size_t i = 0; i < app->daemon_count; i++) {
@@ -1191,13 +1194,13 @@ static void draw_switcher(App *app)
         int y = rect.y + 2 + (int)i;
         bool selected = i == app->daemon_selected;
         if (selected) {
-            screen_paint(app->screen, (Rect) { rect.x + 1, y, rect.width - 2, 1 }, theme->selection);
-            screen_glyph(app->screen, rect.x + 1, y, GLYPH_SELECTED, theme->focus, 0);
+            screen_paint(app->canvas, (Rect) { rect.x + 1, y, rect.width - 2, 1 }, theme->selection);
+            screen_glyph(app->canvas, rect.x + 1, y, GLYPH_SELECTED, theme->focus, 0);
         }
         String count = str_format(app->frame, "%zu/%zu up", daemon->running, daemon->total);
-        int right = draw_text_right(app->screen, rect.x + rect.width - 3, y, count, theme->muted, 0);
+        int right = draw_text_right(app->canvas, rect.x + rect.width - 3, y, count, theme->muted, 0);
         bool current = str_equal(daemon->config_path, app->config_path);
-        screen_text(app->screen, rect.x + 3, y, right - rect.x - 5, daemon->config_path,
+        screen_text(app->canvas, rect.x + 3, y, right - rect.x - 5, daemon->config_path,
                     current ? theme->highlight : theme->text, selected ? ATTR_BOLD : 0);
     }
 }
@@ -1209,43 +1212,23 @@ static void draw_going_down(App *app)
     for (size_t i = 0; i < app->view_count; i++) {
         left += proc_state_active(app->views[i].status.state);
     }
-    Rect all = { 0, 0, screen_width(app->screen), screen_height(app->screen) };
-    screen_shade(app->screen, all, 0.5f);
+    Rect all = { 0, 0, screen_width(app->canvas), screen_height(app->canvas) };
+    screen_shade(app->canvas, all, 0.5f);
     Rect rect = centered(app, 46, 6);
-    screen_paint(app->screen, rect, theme->surface);
-    draw_panel(app->screen, rect, panel_style(app, S("down"), theme->text, S(""), theme->muted, true));
+    screen_paint(app->canvas, rect, theme->surface);
+    draw_panel(app->canvas, rect, panel_style(app, S("down"), theme->text, S(""), theme->muted, true));
     String text = str_format(app->frame, "stopping %zu of %zu processes", left, app->down_total);
-    screen_glyph(app->screen, rect.x + 3, rect.y + 2, spinner_glyph(app->now_ns), theme->starting, 0);
-    screen_text(app->screen, rect.x + 5, rect.y + 2, rect.width - 8, text, theme->text, 0);
+    screen_glyph(app->canvas, rect.x + 3, rect.y + 2, spinner_glyph(app->now_ns), theme->starting, 0);
+    screen_text(app->canvas, rect.x + 5, rect.y + 2, rect.width - 8, text, theme->text, 0);
     float done = app->down_total > 0 ? 1.0f - (float)left / (float)app->down_total : 1.0f;
-    draw_meter(app->screen, rect.x + 3, rect.y + 3, rect.width - 6, done, theme->cpu, theme->faint, (MeterGlyphs) { 0 });
-    screen_text(app->screen, rect.x + 3, rect.y + 4, rect.width - 6, S("D again kills them · q leaves"), theme->muted,
+    draw_meter(app->canvas, rect.x + 3, rect.y + 3, rect.width - 6, done, theme->cpu, theme->faint, (MeterGlyphs) { 0 });
+    screen_text(app->canvas, rect.x + 3, rect.y + 4, rect.width - 6, S("D again kills them · q leaves"), theme->muted,
                 ATTR_ITALIC);
 }
 
-void ui_draw(App *app)
+// draw_overlays draws what shows over the boxes, and the intro fading in.
+static void draw_overlays(App *app, Rect rect)
 {
-    const Theme *theme = current_theme(app);
-    Rect all = { 0, 0, screen_width(app->screen), screen_height(app->screen) };
-    screen_paint(app->screen, all, theme->background);
-    const Layout *layout = &app->layout;
-    if (layout->show_cpu) {
-        draw_cpu(app, layout->cpu);
-    }
-    if (layout->show_memory) {
-        draw_memory(app, layout->memory);
-    }
-    if (layout->show_network) {
-        draw_network(app, layout->network);
-    }
-    if (app->view_count > 0) {
-        draw_procs(app, layout->procs);
-        if (layout->show_detail) {
-            draw_detail(app, layout->detail);
-        }
-        draw_log(app, layout->log);
-    }
-    draw_footer(app, layout->footer);
     draw_toast(app);
     if (app->show_help) {
         draw_help(app);
@@ -1258,8 +1241,128 @@ void ui_draw(App *app)
     }
     float intro = elapsed_ms(app, app->started_ns) / INTRO_MS;
     if (intro < 1.0f) {
-        screen_shade(app->screen, all, 0.1f + 0.9f * ease_out(intro));
+        screen_shade(app->canvas, rect, 0.1f + 0.9f * ease_out(intro));
     }
+}
+
+// ---- the boxes ----
+
+typedef struct BoxState {
+    App *app;
+    UiBox kind;
+} BoxState;
+
+static void (*const DRAW[UI_BOX_COUNT])(App *app, Rect rect) = {
+    [UI_CPU] = draw_cpu,       [UI_MEMORY] = draw_memory, [UI_NETWORK] = draw_network, [UI_PROCS] = draw_procs,
+    [UI_DETAIL] = draw_detail, [UI_LOG] = draw_log,       [UI_FOOTER] = draw_footer,   [UI_OVERLAY] = draw_overlays,
+};
+
+// box_rect is where box kind goes on the screen.
+static Rect box_rect(const App *app, UiBox kind)
+{
+    const Layout *layout = &app->layout;
+    switch (kind) {
+    case UI_CPU:
+        return layout->cpu;
+    case UI_MEMORY:
+        return layout->memory;
+    case UI_NETWORK:
+        return layout->network;
+    case UI_PROCS:
+        return layout->procs;
+    case UI_DETAIL:
+        return layout->detail;
+    case UI_LOG:
+        return layout->log;
+    case UI_FOOTER:
+        return layout->footer;
+    case UI_OVERLAY:
+    case UI_BOX_COUNT:
+        break;
+    }
+    return (Rect) { 0, 0, layout->footer.width, layout->footer.y + layout->footer.height };
+}
+
+static bool box_shown(const App *app, UiBox kind)
+{
+    const Layout *layout = &app->layout;
+    switch (kind) {
+    case UI_CPU:
+        return layout->show_cpu;
+    case UI_MEMORY:
+        return layout->show_memory;
+    case UI_NETWORK:
+        return layout->show_network;
+    case UI_PROCS:
+    case UI_LOG:
+        return app->view_count > 0;
+    case UI_DETAIL:
+        return app->view_count > 0 && layout->show_detail;
+    case UI_FOOTER:
+    case UI_OVERLAY:
+    case UI_BOX_COUNT:
+        break;
+    }
+    return true;
+}
+
+static TuiSize measure_box(const void *state)
+{
+    const BoxState *box = state;
+    Rect rect = box_rect(box->app, box->kind);
+    return (TuiSize) { rect.width, rect.height };
+}
+
+static void paint_box(Canvas *canvas, const void *state)
+{
+    const BoxState *box = state;
+    App *app = box->app;
+    app->canvas = canvas_screen(canvas);
+    TuiSize size = canvas_size(canvas);
+    DRAW[box->kind](app, (Rect) { 0, 0, size.width, size.height });
+}
+
+void ui_build(App *app)
+{
+    for (UiBox kind = 0; kind < UI_BOX_COUNT; kind++) {
+        BoxState *box = arena_push(app->arena, sizeof *box);
+        *box = (BoxState) { app, kind };
+        bool over = kind == UI_OVERLAY;
+        app->boxes[kind] = element_create(app->ui, (ElementSpec) {
+                                                       .position = TUI_ABSOLUTE,
+                                                       .width = tui_fit(),
+                                                       .height = tui_fit(),
+                                                       .z = over,
+                                                       .pass_through = over,
+                                                       .ops = { .measure = measure_box, .paint = paint_box },
+                                                       .state = box,
+                                                   });
+        Error added = element_add(app->body, app->boxes[kind], nullptr);
+        assert(added == ERR_OK);
+    }
+}
+
+void ui_frame(App *app)
+{
+    const Theme *theme = current_theme(app);
+    tui_set_theme(app->ui, &(TuiTheme) {
+                               .background = theme->background,
+                               .surface = theme->surface,
+                               .border = theme->border,
+                               .focus = theme->focus,
+                               .text = theme->text,
+                               .muted = theme->muted,
+                               .faint = theme->faint,
+                               .highlight = theme->highlight,
+                               .selection = theme->selection,
+                           });
+    for (UiBox kind = 0; kind < UI_BOX_COUNT; kind++) {
+        Rect rect = box_rect(app, kind);
+        element_set_offset(app->boxes[kind], rect.x, rect.y);
+        element_set_hidden(app->boxes[kind], !box_shown(app, kind));
+        element_invalidate(app->boxes[kind], WORK_LAYOUT);
+    }
+    tui_frame(app->ui, app->frame, app->screen);
 }
 
 bool ui_animating(App *app)

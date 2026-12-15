@@ -1,29 +1,28 @@
 #include "app.h"
 
+#include <assert.h>
 #include <string.h>
 
 #include "mc/text/path.h"
 #include "mc/text/unicode.h"
 #include "mc/term/ansi.h"
 #include "protocol.h"
+#include "tui/element.h"
+#include "tui/input.h"
 #include "ui.h"
 
 enum {
     FRAME_MIN_MS = 16,
     ANIMATION_FRAME_MS = 50,
     SAMPLE_MS = 1000,
-    ESCAPE_WAIT_MS = 30,
     WHEEL_LINES = 3,
     LOG_PADDING = 2, // a blank column each side inside the log border
     OUTPUT_CAPACITY = 1 << 16,
     LOG_BYTES = 8 << 20,
 };
 
-// Alternate screen, hidden cursor, no autowrap, mouse reports, bracketed paste.
-static const char ENTER_SCREEN[] = "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h\x1b[?2004h";
-static const char LEAVE_SCREEN[] = "\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l";
-static const char SYNC_BEGIN[] = "\x1b[?2026h";
-static const char SYNC_END[] = "\x1b[?2026l";
+static const char ENTER_SCREEN[] = ANSI_ALT_SCREEN_ON ANSI_CURSOR_HIDE ANSI_AUTOWRAP_OFF ANSI_MOUSE_ON ANSI_PASTE_ON;
+static const char LEAVE_SCREEN[] = ANSI_PASTE_OFF ANSI_MOUSE_OFF ANSI_RESET_STYLE ANSI_AUTOWRAP_ON ANSI_CURSOR_SHOW ANSI_ALT_SCREEN_OFF;
 
 static int64_t ms(int64_t milliseconds)
 {
@@ -169,6 +168,8 @@ static void build_views(App *app)
     app->all.following = true;
 }
 
+static bool take_event(Element body, const Event *event, void *state);
+
 App *app_create(Client *client, size_t theme_index, String theme_path, ColorDepth color_depth,
                 const UserConfig *user_config)
 {
@@ -201,6 +202,13 @@ App *app_create(Client *client, size_t theme_index, String theme_path, ColorDept
         .following = true,
     };
     build_views(app);
+    app->ui = tui_create(arena, color_depth);
+    app->body = element_create(app->ui, (ElementSpec) { .focusable = true, .ops = { .event = take_event }, .state = app });
+    Error added = element_add(tui_root(app->ui), app->body, nullptr);
+    assert(added == ERR_OK);
+    ui_build(app);
+    Error focused = element_focus(app->body, nullptr);
+    assert(focused == ERR_OK);
     return app;
 }
 
@@ -1258,65 +1266,19 @@ static void handle_event(App *app, Event event)
     handle_key(app, event);
 }
 
-// read_available appends the bytes waiting on the terminal to the input,
-// after waiting up to wait_ms for the first; it reports whether any came.
-static bool read_available(App *app, int wait_ms)
+// take_event hands the app every event the tree routes to the body.
+static bool take_event(Element body, const Event *event, void *state)
 {
-    unsigned char byte;
-    if (app->input_len == INPUT_LIMIT || !terminal_read_byte(app->terminal, wait_ms, &byte)) {
-        return false;
-    }
-    app->input[app->input_len++] = byte;
-    while (app->input_len < INPUT_LIMIT && terminal_read_byte(app->terminal, 0, &byte)) {
-        app->input[app->input_len++] = byte;
-    }
+    handle_event(state, *event);
     return true;
-}
-
-// take_paste passes on more of a paste that did not fit the input buffer,
-// to the attached process only, and returns the bytes it took.
-static size_t take_paste(App *app, String bytes)
-{
-    String text;
-    bool ended;
-    size_t used = input_paste_rest(bytes, &text, &ended);
-    if (app->focus == FOCUS_INPUT && text.len > 0) {
-        send_input(app, text);
-    }
-    app->pasting = !ended;
-    return used;
 }
 
 static void read_input(App *app)
 {
-    read_available(app, 0);
-    size_t at = 0;
-    while (at < app->input_len) {
-        String rest = { (const char *)app->input + at, app->input_len - at };
-        if (app->pasting) {
-            size_t used = take_paste(app, rest);
-            if (used == 0) {
-                break; // what is left may be the start of the end marker
-            }
-            at += used;
-            continue;
-        }
-        Event event;
-        size_t used;
-        if (!input_decode(rest, false, &event, &used)) {
-            // The start of an escape sequence: the rest is usually on its way.
-            if (read_available(app, ESCAPE_WAIT_MS)) {
-                continue;
-            }
-            bool decoded = input_decode(rest, true, &event, &used);
-            unused(decoded);
-        }
-        app->pasting = input_paste_continues(event);
-        handle_event(app, event);
-        at += used;
+    Event event;
+    while (input_read(&app->reader, app->terminal, &event)) {
+        tui_dispatch(app->ui, app->frame, &event);
     }
-    app->input_len -= at;
-    memmove(app->input, app->input + at, app->input_len);
     app->dirty = true;
 }
 
@@ -1373,11 +1335,11 @@ static void keep_selection_visible(App *app)
 static void draw(App *app)
 {
     keep_selection_visible(app);
-    ui_draw(app);
+    ui_frame(app);
     StringBuilder out = str_builder_create(app->frame, OUTPUT_CAPACITY);
-    str_builder_append(&out, S(SYNC_BEGIN));
+    str_builder_append(&out, S(ANSI_SYNC_BEGIN));
     screen_render(app->screen, &out);
-    str_builder_append(&out, S(SYNC_END));
+    str_builder_append(&out, S(ANSI_SYNC_END));
     write_out(app, (String) { out.data, out.len });
     app->last_frame_ns = app->now_ns;
     app->dirty = false;
