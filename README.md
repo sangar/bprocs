@@ -286,7 +286,8 @@ Windows is not supported: it has no pseudo-terminals of the POSIX kind, and libm
 |---|---|
 | `./nob` | debug build with AddressSanitizer and UBSan: `out/debug/bprocs` |
 | `./nob release` | optimised build: `out/release/bprocs` |
-| `./nob test` | builds and runs the tests under the sanitizers |
+| `./nob test` | builds and runs the tests under the sanitizers; they include the screens the TUI draws for a demo, in `tests/snapshots/` |
+| `./nob bless` | runs the tests and writes those screens again from what the TUI draws now |
 | `./nob check` | runs the `modern-c` contract checker, then the tests |
 | `./nob cross` | release binaries for every platform: `out/<platform>/release/bprocs` |
 | `./nob install` | optimised build, installed as `$PREFIX/bin/bprocs`; `PREFIX` defaults to `~/.local`, and `DESTDIR` stages it for packaging |
@@ -308,11 +309,11 @@ Windows is not supported: it has no pseudo-terminals of the POSIX kind, and libm
 | `src/server.c` | the supervisor served on a Unix socket |
 | `src/daemon.c`, `src/runner.c` | the daemon, and `bprocs run` in the foreground |
 | `src/client.c`, `src/protocol.c` | connecting to a daemon, and its messages |
-| `src/app.c` | the TUI: input, the daemon's events, frames |
-| `src/ui.c` | drawing every box from the app's state |
+| `src/app.c` | the TUI: the tree's host, input, the daemon's events, frames |
+| `src/ui.c` | a box of the tree for each part of the screen, drawn from the app's state |
 | `src/stats.c`, `src/layout.c`, `src/theme.c`, `src/format.c` | the rest of the picture |
 
-From libmc come the pseudo-terminals and statistics (`mc/platform/pty.h`, `mc/platform/sysinfo.h`), starting the daemon (`process_spawn_detached`, `file_lock`, `file_try_lock`), the socket's frames and the daemon's outboxes (`mc/platform/frame.h`, `mc/concurrency/outbox.h`, `mc/concurrency/waker.h`), signals (`SignalWatch`), log files (`mc/log/logfile.h`), `.env` files (`mc/encoding/dotenv.h`), the runtime directory and the search for the config (`dir_runtime`, `file_find_upward`), and the terminal: colours, keys and mouse, and output into lines (`mc/term`). From libtui come the cell grid, panels, meters and graphs (`tui/screen.h`, `tui/draw.h`).
+From libmc come the pseudo-terminals and statistics (`mc/platform/pty.h`, `mc/platform/sysinfo.h`), starting the daemon (`process_spawn_detached`, `file_lock`, `file_try_lock`), the socket's frames and the daemon's outboxes (`mc/platform/frame.h`, `mc/concurrency/outbox.h`, `mc/concurrency/waker.h`), signals (`SignalWatch`), log files (`mc/log/logfile.h`), `.env` files (`mc/encoding/dotenv.h`), the runtime directory and the search for the config (`dir_runtime`, `file_find_upward`), and the terminal: colours, keys and mouse, and output into lines (`mc/term`). From libtui come the tree of elements the screen is drawn and its events routed through (`tui/tui.h`, `tui/element.h`, `tui/input.h`), its widgets: the list of processes, the log, the dialogs, the toast, the footer's hints and the search field (`tui/list.h`, `tui/log.h`, `tui/dialog.h`, `tui/toast.h`, `tui/hints.h`, `tui/field.h`), the cell grid, panels, meters and graphs (`tui/screen.h`, `tui/draw.h`).
 
 The daemon of a config keeps its socket, locks and log in a directory only its user can open: `$XDG_RUNTIME_DIR/bprocs` where that is set, as on most Linux systems, else `bprocs-<uid>` in `$TMPDIR` or `/tmp`. They are named after a hash of the config's path. The daemon holds the lock for as long as it runs, so a second daemon or `bprocs run` for the same config refuses to start. Its log is where to look when it does not start.
 
