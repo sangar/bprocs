@@ -1,9 +1,9 @@
 #include "test.h"
 
-#include "mc/term/draw.h"
+#include "tui/draw.h"
 #include "group.h"
 #include "layout.h"
-#include "mc/term/screen.h"
+#include "tui/screen.h"
 #include "theme.h"
 
 static const Rgb WHITE = { 255, 255, 255 };

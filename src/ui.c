@@ -3,7 +3,7 @@
 #include <math.h>
 
 #include "mc/term/ansi.h"
-#include "mc/term/draw.h"
+#include "tui/draw.h"
 #include "mc/text/unicode.h"
 #include "mc/text/utf8.h"
 #include "format.h"

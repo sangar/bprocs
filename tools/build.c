@@ -13,8 +13,9 @@
 //     ./nob hash DIR        print the deps.lock hash of DIR
 //
 // Host builds compile with $CC, or cc when it is unset. $PREFIX defaults to ~/.local.
-// Every build fetches libmc into deps/libmc when it does not match deps.lock,
-// and builds it there with libmc's own build program.
+// Every build fetches libmc and libtui into deps/ when they do not match
+// deps.lock, builds libmc there with its own build program, and compiles
+// libtui's sources against that libmc, refusing a libtui that pins another.
 
 #include <dirent.h>
 #include <errno.h>
@@ -62,7 +63,7 @@ static const char *const WARNING_FLAGS[] = {
 };
 static const char *const DEBUG_FLAGS[] = { "-g", "-O0", "-fsanitize=address,undefined", "-fno-omit-frame-pointer" };
 static const char *const RELEASE_FLAGS[] = { "-O2" };
-static const char *const INCLUDE_FLAGS[] = { "-Isrc", "-Ideps/libmc/include" };
+static const char *const INCLUDE_FLAGS[] = { "-Isrc", "-Ideps/libtui/include", "-Ideps/libmc/include" };
 static const char *const SOURCE_DIRECTORIES[] = { "src", "src/platform" };
 static const char *const MAIN_SOURCE = "src/main.c";
 
@@ -164,7 +165,7 @@ static time_t newest_of(const FileList *files)
     return newest;
 }
 
-// newest_header_mtime covers the project's headers; a change of libmc's shows
+// newest_header_mtime covers the project's headers; a change of libmc's or libtui's shows
 // in deps.lock, which is part of the fingerprint.
 static time_t newest_header_mtime(void)
 {
@@ -385,9 +386,10 @@ typedef struct {
     char hash[LOCK_HASH_LEN];
 } Locked;
 
-static Locked read_lock(const char *name)
+// read_lock reads the line of name in the deps.lock at path.
+static Locked read_lock(const char *path, const char *name)
 {
-    FILE *lock = fopen("deps.lock", "r");
+    FILE *lock = fopen(path, "r");
     char line[2 * PATH_MAX_LEN];
     Locked locked = { 0 };
     while (lock != NULL && fgets(line, sizeof line, lock) != NULL) {
@@ -401,7 +403,7 @@ static Locked read_lock(const char *name)
     if (lock != NULL) {
         fclose(lock);
     }
-    fprintf(stderr, "build: deps.lock needs a line for %s: <name> <version> <url> sha256:<hash>\n", name);
+    fprintf(stderr, "build: %s needs a line for %s: <name> <version> <url> sha256:<hash>\n", path, name);
     exit(1);
 }
 
@@ -439,7 +441,7 @@ static void only_entry(const char *directory, char *out)
 // the archive when it does not.
 static void fetch_dependency(const char *name)
 {
-    Locked locked = read_lock(name);
+    Locked locked = read_lock("deps.lock", name);
     char directory[PATH_MAX_LEN];
     snprintf(directory, sizeof directory, "deps/%s", name);
     char actual[LOCK_HASH_LEN];
@@ -721,13 +723,33 @@ static void build_libmc(const Build *build, char *libmc)
     }
 }
 
-// build_libraries builds libmc, and archives the project without its main, so
-// the binary and the tests link only the modules they call.
-static void build_libraries(const Build *build, char *libmc, char *project)
+// fetch_libtui fetches libtui and refuses it when it pins another libmc than
+// this project does: a program links one libmc, which libtui must be built for.
+static void fetch_libtui(void)
+{
+    fetch_dependency("libtui");
+    Locked ours = read_lock("deps.lock", "libmc");
+    Locked libtuis = read_lock("deps/libtui/deps.lock", "libmc");
+    if (strcmp(ours.hash, libtuis.hash) != 0) {
+        fprintf(stderr, "build: libtui %s pins libmc %s, deps.lock pins libmc %s; pin the same libmc\n",
+                read_lock("deps.lock", "libtui").version, libtuis.version, ours.version);
+        exit(1);
+    }
+}
+
+// build_libraries builds libmc, archives libtui, and archives the project
+// without its main, so the binary and the tests link only the modules they call.
+static void build_libraries(const Build *build, char *libmc, char *libtui, char *project)
 {
     build_libmc(build, libmc);
+    fetch_libtui();
     mkdir_p(build->obj_dir);
     discard_stale_objects(build);
+
+    FileList libtui_objects = { 0 };
+    compile_directory(build, "deps/libtui/src", NULL, &libtui_objects);
+    snprintf(libtui, PATH_MAX_LEN, "%s/libtui.a", build->out_dir);
+    archive(build, &libtui_objects, libtui);
 
     FileList project_objects = { 0 };
     for (size_t i = 0; i < sizeof SOURCE_DIRECTORIES / sizeof *SOURCE_DIRECTORIES; i++) {
@@ -737,11 +759,11 @@ static void build_libraries(const Build *build, char *libmc, char *project)
     archive(build, &project_objects, project);
 }
 
-static void link_binary(const Build *build, const FileList *objects, const char *project, const char *libmc,
-                        const char *binary)
+static void link_binary(const Build *build, const FileList *objects, const char *project, const char *libtui,
+                        const char *libmc, const char *binary)
 {
     if (mtime_of(binary) > newest_of(objects) && mtime_of(binary) > mtime_of(project) &&
-        mtime_of(binary) > mtime_of(libmc)) {
+        mtime_of(binary) > mtime_of(libtui) && mtime_of(binary) > mtime_of(libmc)) {
         return;
     }
     Command command = { 0 };
@@ -753,6 +775,7 @@ static void link_binary(const Build *build, const FileList *objects, const char 
         command_push(&command, objects->items[i]);
     }
     command_push(&command, project);
+    command_push(&command, libtui);
     command_push(&command, libmc);
     command_push(&command, "-lpthread");
     command_push(&command, "-lm");
@@ -764,20 +787,22 @@ static void link_binary(const Build *build, const FileList *objects, const char 
 static void build_program(const Build *build, char *binary)
 {
     char libmc[PATH_MAX_LEN];
+    char libtui[PATH_MAX_LEN];
     char project[PATH_MAX_LEN];
-    build_libraries(build, libmc, project);
+    build_libraries(build, libmc, libtui, project);
     FileList main_object = { 0 };
     object_path(main_object.items[main_object.count++], build->obj_dir, MAIN_SOURCE);
     compile(build, MAIN_SOURCE, main_object.items[0]);
     snprintf(binary, PATH_MAX_LEN, "%s/bprocs", build->out_dir);
-    link_binary(build, &main_object, project, libmc, binary);
+    link_binary(build, &main_object, project, libtui, libmc, binary);
 }
 
 static int build_and_run_tests(const Build *build)
 {
     char libmc[PATH_MAX_LEN];
+    char libtui[PATH_MAX_LEN];
     char project[PATH_MAX_LEN];
-    build_libraries(build, libmc, project);
+    build_libraries(build, libmc, libtui, project);
     Build tests = *build;
     snprintf(tests.obj_dir, sizeof tests.obj_dir, "%s/tests", build->obj_dir);
     mkdir_p(tests.obj_dir);
@@ -785,7 +810,7 @@ static int build_and_run_tests(const Build *build)
     compile_directory(&tests, "tests", NULL, &test_objects);
     char binary[PATH_MAX_LEN];
     snprintf(binary, sizeof binary, "%s/tests", build->out_dir);
-    link_binary(build, &test_objects, project, libmc, binary);
+    link_binary(build, &test_objects, project, libtui, libmc, binary);
     Command run = { 0 };
     command_push(&run, binary);
     return command_run(&run);
@@ -898,6 +923,7 @@ static int run_uninstall(void)
 static int run_check(void)
 {
     fetch_dependency("libmc");
+    fetch_libtui();
     const char *home = getenv("HOME");
     char checker[PATH_MAX_LEN];
     snprintf(checker, sizeof checker, "%s/.agents/tools/modern-c/modern-c", home == NULL ? "" : home);
