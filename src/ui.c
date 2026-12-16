@@ -116,6 +116,27 @@ Rgb app_accent(const App *app, size_t index)
     return spec->has_color ? spec->color : current_theme(app)->ui.accents[index % TUI_ACCENTS];
 }
 
+// Hooks are what a widget of the app is given: the app, and what to tell it.
+typedef struct Hooks {
+    App *app;
+    UiEvents events;
+} Hooks;
+
+// painter is the app of hooks, set to draw on canvas from its top-left.
+static App *painter(Canvas *canvas, const void *hooks)
+{
+    App *app = ((const Hooks *)hooks)->app;
+    app->canvas = canvas_screen(canvas);
+    return app;
+}
+
+// whole is all of canvas, from its top-left.
+static Rect whole(const Canvas *canvas)
+{
+    TuiSize size = canvas_size(canvas);
+    return (Rect) { 0, 0, size.width, size.height };
+}
+
 // ---- system ----
 
 static void draw_cores(App *app, Rect area, int columns)
@@ -135,8 +156,10 @@ static void draw_cores(App *app, Rect area, int columns)
     }
 }
 
-static void draw_cpu(App *app, Rect rect)
+static void paint_cpu(Canvas *canvas, const void *hooks)
 {
+    App *app = painter(canvas, hooks);
+    Rect rect = whole(canvas);
     const Theme *theme = current_theme(app);
     const SystemStats *stats = &app->system;
     String info = str_format(app->frame, "load %.2f %.2f %.2f", stats->load[0], stats->load[1], stats->load[2]);
@@ -180,8 +203,10 @@ static void draw_usage_line(App *app, int x, int y, int width, String label, uin
     draw_text_right(app->canvas, x + width, y, amount, theme->ui.text, 0);
 }
 
-static void draw_memory(App *app, Rect rect)
+static void paint_memory(Canvas *canvas, const void *hooks)
 {
+    App *app = painter(canvas, hooks);
+    Rect rect = whole(canvas);
     const Theme *theme = current_theme(app);
     const SystemStats *stats = &app->system;
     float share = history_newest(&stats->memory);
@@ -205,8 +230,10 @@ static void draw_memory(App *app, Rect rect)
     }
 }
 
-static void draw_network(App *app, Rect rect)
+static void paint_network(Canvas *canvas, const void *hooks)
 {
+    App *app = painter(canvas, hooks);
+    Rect rect = whole(canvas);
     const Theme *theme = current_theme(app);
     const SystemStats *stats = &app->system;
     draw_panel(app->canvas, rect, panel_style(app, S("net"), theme->ui.text, S(""), theme->ui.muted, false));
@@ -557,16 +584,9 @@ static void draw_list_header(App *app, Rect inner, Columns columns)
     }
 }
 
-// Hooks are what a widget of the app is given: the app, and what to tell it.
-typedef struct Hooks {
-    App *app;
-    UiEvents events;
-} Hooks;
-
 static void paint_list_header(Canvas *canvas, const void *state)
 {
-    App *app = ((const Hooks *)state)->app;
-    app->canvas = canvas_screen(canvas);
+    App *app = painter(canvas, state);
     Rect inner = { 0, 0, canvas_size(canvas).width, 1 };
     if (inner.width >= NAME_MIN) {
         draw_list_header(app, inner, list_columns(inner));
@@ -584,8 +604,7 @@ static bool animates(const App *app, const ProcView *view)
 
 static void paint_list_row(Canvas *canvas, size_t row, bool selected, const void *state)
 {
-    App *app = ((const Hooks *)state)->app;
-    app->canvas = canvas_screen(canvas);
+    App *app = painter(canvas, state);
     const Row *shown = &app->rows[row];
     if (animates(app, shown->header ? &app->group_views[shown->group] : &app->views[shown->proc])) {
         canvas_animate(canvas);
@@ -819,8 +838,10 @@ static void draw_group_detail(App *app, Rect rect, size_t group)
     draw_detail_graphs(app, inner, stats);
 }
 
-static void draw_detail(App *app, Rect rect)
+static void paint_detail(Canvas *canvas, const void *hooks)
 {
+    App *app = painter(canvas, hooks);
+    Rect rect = whole(canvas);
     const Row *row = &app->rows[app->selected];
     row->header ? draw_group_detail(app, rect, row->group) : draw_proc_detail(app, rect, row->proc);
 }
@@ -1116,86 +1137,14 @@ void ui_show_down(App *app)
     assert(presented == ERR_OK);
 }
 
-static void draw_intro(App *app, Rect rect)
+static void paint_intro(Canvas *canvas, const void *hooks)
 {
+    App *app = painter(canvas, hooks);
     float intro = elapsed_ms(app, app->started_ns) / INTRO_MS;
     if (intro < 1.0f) {
-        screen_shade(app->canvas, rect, 0.1f + 0.9f * ease_out(intro));
-    }
-}
-
-// ---- the boxes ----
-
-typedef struct BoxState {
-    App *app;
-    UiBox kind;
-} BoxState;
-
-// DRAW draws each box but the list's, the log's and the footer's, which hold widgets.
-static void (*const DRAW[UI_BOX_COUNT])(App *app, Rect rect) = {
-    [UI_CPU] = draw_cpu,       [UI_MEMORY] = draw_memory, [UI_NETWORK] = draw_network,
-    [UI_DETAIL] = draw_detail, [UI_INTRO] = draw_intro,
-};
-
-// box_rect is where box kind goes on the screen.
-static Rect box_rect(const App *app, UiBox kind)
-{
-    const Layout *layout = &app->layout;
-    switch (kind) {
-    case UI_CPU:
-        return layout->cpu;
-    case UI_MEMORY:
-        return layout->memory;
-    case UI_NETWORK:
-        return layout->network;
-    case UI_PROCS:
-        return layout->procs;
-    case UI_DETAIL:
-        return layout->detail;
-    case UI_LOG:
-        return layout->log;
-    case UI_FOOTER:
-        return layout->footer;
-    case UI_INTRO:
-    case UI_BOX_COUNT:
-        break;
-    }
-    return (Rect) { 0, 0, layout->footer.width, layout->footer.y + layout->footer.height };
-}
-
-static bool box_shown(const App *app, UiBox kind)
-{
-    const Layout *layout = &app->layout;
-    switch (kind) {
-    case UI_CPU:
-        return layout->show_cpu;
-    case UI_MEMORY:
-        return layout->show_memory;
-    case UI_NETWORK:
-        return layout->show_network;
-    case UI_PROCS:
-    case UI_LOG:
-        return app->view_count > 0;
-    case UI_DETAIL:
-        return app->view_count > 0 && layout->show_detail;
-    case UI_FOOTER:
-    case UI_INTRO:
-    case UI_BOX_COUNT:
-        break;
-    }
-    return true;
-}
-
-static void paint_box(Canvas *canvas, const void *state)
-{
-    const BoxState *box = state;
-    App *app = box->app;
-    app->canvas = canvas_screen(canvas);
-    if (box->kind == UI_INTRO && elapsed_ms(app, app->started_ns) < INTRO_MS) {
         canvas_animate(canvas);
+        screen_shade(app->canvas, whole(canvas), 0.1f + 0.9f * ease_out(intro));
     }
-    TuiSize size = canvas_size(canvas);
-    DRAW[box->kind](app, (Rect) { 0, 0, size.width, size.height });
 }
 
 static void add(Element parent, Element child)
@@ -1218,52 +1167,57 @@ static Element add_dialog(App *app, TuiDialogSpec spec)
     return dialog;
 }
 
+// add_box adds an element to root that paint draws, given hooks.
+static Element add_box(Element root, Hooks *hooks, void (*paint)(Canvas *canvas, const void *hooks))
+{
+    Element box = element_create(hooks->app->ui, (ElementSpec) { .ops = { .paint = paint }, .state = hooks });
+    add(root, box);
+    return box;
+}
+
 void ui_build(App *app, UiEvents events)
 {
     Element root = tui_root(app->ui);
-    for (UiBox kind = 0; kind < UI_BOX_COUNT; kind++) {
-        BoxState *box = arena_push(app->arena, sizeof *box);
-        *box = (BoxState) { app, kind };
-        bool intro = kind == UI_INTRO;
-        app->boxes[kind] = element_create(app->ui, (ElementSpec) {
-                                                       .z = intro ? 2 : 0,
-                                                       .pass_through = intro,
-                                                       .ops = { .paint = DRAW[kind] != nullptr ? paint_box : nullptr },
-                                                       .state = box,
-                                                   });
-        add(root, app->boxes[kind]);
-    }
     Hooks *hooks = arena_push(app->arena, sizeof *hooks);
     *hooks = (Hooks) { app, events };
+    app->cpu = add_box(root, hooks, paint_cpu);
+    app->memory = add_box(root, hooks, paint_memory);
+    app->network = add_box(root, hooks, paint_network);
     app->procs = tui_list_create(app->ui, (ElementSpec) { .border = BORDER_ROUNDED, .title = S("procs") },
                                  (TuiListSpec) { .paint_row = paint_list_row,
                                                  .paint_header = paint_list_header,
                                                  .changed = list_selected,
                                                  .activate = list_clicked_again,
                                                  .state = hooks });
-    add(app->boxes[UI_PROCS], app->procs);
+    add(root, app->procs);
+    app->detail = add_box(root, hooks, paint_detail);
     app->log = tui_log_create(app->ui, (ElementSpec) { .border = BORDER_ROUNDED });
-    add(app->boxes[UI_LOG], app->log);
+    add(root, app->log);
 
-    Element footer = element_create(app->ui, (ElementSpec) { .flow = FLOW_ROW });
-    add(app->boxes[UI_FOOTER], footer);
-    add(footer, element_create(app->ui, (ElementSpec) { .width = tui_fit(),
+    app->footer = element_create(app->ui, (ElementSpec) { .flow = FLOW_ROW });
+    add(root, app->footer);
+    add(app->footer, element_create(app->ui, (ElementSpec) { .width = tui_fit(),
                                                         .ops = { .measure = measure_lead, .paint = paint_lead },
                                                         .state = app }));
     app->search = tui_field_create(app->ui, (ElementSpec) { .width = tui_fit(), .hidden = true },
                                    (TuiFieldSpec) { .capacity = SEARCH_BYTES });
-    add(footer, app->search);
+    add(app->footer, app->search);
     app->search_gap = element_create(app->ui, (ElementSpec) { .width = tui_cells(1), .hidden = true });
-    add(footer, app->search_gap);
+    add(app->footer, app->search_gap);
     app->attached_text = element_create(app->ui, (ElementSpec) { .hidden = true,
                                                                  .ops = { .paint = paint_attached_text },
                                                                  .state = app });
-    add(footer, app->attached_text);
+    add(app->footer, app->attached_text);
     app->hints = tui_hints_create(app->ui, (ElementSpec) { 0 }, app->footer_hints, 0);
-    add(footer, app->hints);
-    add(footer, element_create(app->ui, (ElementSpec) { .width = tui_fit(),
+    add(app->footer, app->hints);
+    add(app->footer, element_create(app->ui, (ElementSpec) { .width = tui_fit(),
                                                         .ops = { .measure = measure_brand, .paint = paint_brand },
                                                         .state = app }));
+    add(root, element_create(app->ui, (ElementSpec) { .position = TUI_ABSOLUTE,
+                                                      .z = 2, // over the dialogs too
+                                                      .pass_through = true,
+                                                      .ops = { .paint = paint_intro },
+                                                      .state = hooks }));
 
     app->toast = tui_toast_create(app->ui);
     element_set_offset(app->toast, -1, -1);
@@ -1287,14 +1241,26 @@ void ui_build(App *app, UiEvents events)
     add(tui_dialog_panel(app->down), painted(app, 3, paint_going_down));
 }
 
+// place puts box at frame, shown or hidden.
+static void place(Element box, Rect frame, bool shown)
+{
+    element_set_frame(box, frame);
+    element_set_hidden(box, !shown);
+}
+
 void ui_frame(App *app)
 {
     const Theme *theme = current_theme(app);
     tui_set_theme(app->ui, &theme->ui);
-    for (UiBox kind = 0; kind < UI_BOX_COUNT; kind++) {
-        element_set_frame(app->boxes[kind], box_rect(app, kind));
-        element_set_hidden(app->boxes[kind], !box_shown(app, kind));
-    }
+    const Layout *layout = &app->layout;
+    bool procs = app->view_count > 0;
+    place(app->cpu, layout->cpu, layout->show_cpu);
+    place(app->memory, layout->memory, layout->show_memory);
+    place(app->network, layout->network, layout->show_network);
+    place(app->procs, layout->procs, procs);
+    place(app->detail, layout->detail, procs && layout->show_detail);
+    place(app->log, layout->log, procs);
+    place(app->footer, layout->footer, true);
     if (app->view_count == 0) {
         update_footer(app);
         tui_frame(app->ui, app->frame, app->screen);
